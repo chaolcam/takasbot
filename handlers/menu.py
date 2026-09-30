@@ -420,7 +420,7 @@ async def _process_media_upload(message: Message, state: FSMContext, db: Pool):
         await state.update_data(uploaded_photos=photos, uploaded_videos=videos, duplicate_count=dups, limit_hit=limit)
 
     async with db.acquire() as conn:
-        user_row = await conn.fetchrow('SELECT is_banned, warnings, trust_score, uploads_today, last_upload_date, vip_until FROM users WHERE user_id = $1', user_id)
+        user_row = await conn.fetchrow('SELECT is_banned, warnings, trust_score, uploads_today, last_upload_date, vip_until, is_mod FROM users WHERE user_id = $1', user_id)
         if user_row and (user_row['is_banned'] or user_row['warnings'] >= 3):
             if not group_id:
                 await message.answer("❌ Hesabınız çok fazla kural ihlali (3/3 Uyarı) nedeniyle kalıcı olarak yasaklanmıştır!")
@@ -435,7 +435,7 @@ async def _process_media_upload(message: Message, state: FSMContext, db: Pool):
         
         is_vip = user_row['vip_until'] and user_row['vip_until'] > now
         upload_limit = 100 if is_vip else 50
-        if user_id == config.ADMIN_ID:
+        if user_id == config.ADMIN_ID or user_row['is_mod']:
             upload_limit = 999999
         
         last_up = user_row['last_upload_date']
