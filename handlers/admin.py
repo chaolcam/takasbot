@@ -1,0 +1,274 @@
+from aiogram import Router
+from aiogram.types import Message
+from aiogram.filters import Command
+from asyncpg import Pool
+import config
+
+router = Router()
+
+def is_owner(message: Message) -> bool:
+    return message.from_user.id == config.ADMIN_ID
+
+async def is_mod_or_owner(message: Message, db: Pool) -> bool:
+    if message.from_user.id == config.ADMIN_ID:
+        return True
+    async with db.acquire() as conn:
+        is_mod = await conn.fetchval('SELECT is_mod FROM users WHERE user_id = $1', message.from_user.id)
+        return bool(is_mod)
+
+def extract_target_id(message: Message, args: list) -> int | None:
+    if len(args) > 1 and args[1].isdigit():
+        return int(args[1])
+    if message.reply_to_message:
+        text = message.reply_to_message.caption or message.reply_to_message.text
+        if text:
+            import re
+            match = re.search(r"(?:ID|Yükleyen|Eden):\s*(\d+)", text)
+            if match:
+                return int(match.group(1))
+    return None
+
+@router.message(Command("admin_yardim", "admin"))
+async def cmd_admin_help(message: Message):
+    if not is_owner(message): return
+    
+    help_text = (
+        "🛠️ <b>ADMİN KOMUTLARI LİSTESİ</b>\n\n"
+        "🔸 <b>Moderasyon & Kullanıcı İşlemleri</b>\n"
+        "<code>/ban [ID]</code> - Kullanıcıyı süresiz yasaklar.\n"
+        "<code>/unban [ID]</code> - Kullanıcının yasağını açar ve uyarılarını sıfırlar.\n"
+        "<code>/warn [ID]</code> - Kullanıcıya 1 uyarı verir. (3 uyarı = Otomatik Ban)\n"
+        "<code>/unwarn [ID]</code> - Kullanıcının 1 uyarısını siler.\n"
+        "<code>/mod [ID]</code> - Kullanıcıyı moderatör (admin) yapar.\n"
+        "<code>/unmod [ID]</code> - Kullanıcının moderatörlüğünü alır.\n\n"
+        "🔸 <b>Ödül & Satış İşlemleri</b>\n"
+        "<code>/jeton [ID] [photo|video] [Miktar]</code> - Kullanıcıya jeton ekler.\n"
+        "<code>/vip [ID] [Gün]</code> - Kullanıcıya VIP üyelik tanımlar veya süresini uzatır.\n"
+        "<code>/createcode [Kod] [Sınır] [Foto Jeton] [Video Jeton] [VIP Gün]</code> - Yeni bir promosyon/hediye kodu oluşturur.\n\n"
+        "🔸 <b>Sistem & İstatistikler</b>\n"
+        "<code>/stats</code> - Bot, havuz ve kullanıcı istatistiklerini gösterir.\n"
+        "<code>/setup_topics</code> - Havuz grubundaki (Log vs.) eksik kategori forum alt başlıklarını oluşturur.\n"
+    )
+    await message.answer(help_text, parse_mode="HTML")
+
+@router.message(Command("mod"))
+async def cmd_mod(message: Message, db: Pool):
+    if not is_owner(message): return
+    args = message.text.split()
+    target_id = extract_target_id(message, args)
+    if not target_id:
+        return await message.answer("Kullanım: /mod [Kullanıcı_ID]")
+    
+    async with db.acquire() as conn:
+        await conn.execute('UPDATE users SET is_mod = TRUE WHERE user_id = $1', target_id)
+    await message.answer(f"✅ {target_id} ID'li kullanıcı Moderatör yapıldı.")
+
+@router.message(Command("unmod"))
+async def cmd_unmod(message: Message, db: Pool):
+    if not is_owner(message): return
+    args = message.text.split()
+    target_id = extract_target_id(message, args)
+    if not target_id:
+        return await message.answer("Kullanım: /unmod [Kullanıcı_ID]")
+    
+    async with db.acquire() as conn:
+        await conn.execute('UPDATE users SET is_mod = FALSE WHERE user_id = $1', target_id)
+    await message.answer(f"✅ {target_id} ID'li kullanıcının Moderatörlüğü alındı.")
+
+@router.message(Command("jeton"))
+async def cmd_jeton(message: Message, db: Pool):
+    if not is_owner(message): return
+    args = message.text.split()
+    target_id = extract_target_id(message, args)
+    
+    rest_args = args[2:] if (len(args) > 1 and args[1].isdigit() and int(args[1]) == target_id) else args[1:]
+    
+    if not target_id or len(rest_args) < 2:
+        return await message.answer("Kullanım: /jeton [Kullanıcı_ID] [photo|video] [Miktar]\nÖrnek: /jeton 12345678 photo 10")
+    
+    try:
+        token_type = rest_args[0]
+        amount = int(rest_args[1])
+    except ValueError:
+        return await message.answer("Lütfen geçerli değerler girin.")
+        
+    if token_type not in ["photo", "video"]:
+        return await message.answer("Jeton türü 'photo' veya 'video' olmalıdır.")
+    
+    col = f"nsfw_{token_type}_tokens"
+    async with db.acquire() as conn:
+        try:
+            await conn.execute(f'UPDATE users SET {col} = {col} + $1 WHERE user_id = $2', amount, target_id)
+        except Exception as e:
+            return await message.answer(f"Hata: {e}")
+    
+    await message.answer(f"✅ {target_id} ID'li kullanıcıya {amount} adet {token_type} jetonu verildi.")
+
+@router.message(Command("vip"))
+async def cmd_vip(message: Message, db: Pool):
+    if not is_owner(message): return
+    args = message.text.split()
+    target_id = extract_target_id(message, args)
+    
+    rest_args = args[2:] if (len(args) > 1 and args[1].isdigit() and int(args[1]) == target_id) else args[1:]
+    
+    if not target_id or len(rest_args) < 1:
+        return await message.answer("Kullanım: /vip [Kullanıcı_ID] [Gün_Sayısı]\nÖrnek: /vip 12345678 30")
+    
+    try:
+        days = int(rest_args[0])
+    except ValueError:
+        return await message.answer("Lütfen geçerli sayılar girin.")
+        
+    from datetime import datetime, timedelta
+    
+    async with db.acquire() as conn:
+        user = await conn.fetchrow('SELECT vip_until FROM users WHERE user_id = $1', target_id)
+        if not user:
+            return await message.answer("Kullanıcı veritabanında bulunamadı.")
+            
+        current_vip = user['vip_until']
+        now = datetime.now()
+        
+        if current_vip and current_vip > now:
+            new_vip = current_vip + timedelta(days=days)
+            await conn.execute('UPDATE users SET vip_until = $1 WHERE user_id = $2', new_vip, target_id)
+        else:
+            new_vip = now + timedelta(days=days)
+            await conn.execute('UPDATE users SET vip_until = $1, vip_started_at = $3 WHERE user_id = $2', new_vip, target_id, now)
+        
+    await message.answer(f"👑 {target_id} ID'li kullanıcıya {days} gün VIP tanımlandı.\nBitiş: {new_vip.strftime('%Y-%m-%d %H:%M')}")
+
+@router.message(Command("stats"))
+async def cmd_stats(message: Message, db: Pool):
+    if not is_owner(message): return
+    
+    async with db.acquire() as conn:
+        total_users = await conn.fetchval('SELECT COUNT(*) FROM users')
+        vip_users = await conn.fetchval('SELECT COUNT(*) FROM users WHERE vip_until > NOW()')
+        photo_count = await conn.fetchval("SELECT COUNT(*) FROM media_hashes WHERE media_type = 'photo' AND main_category = 'nsfw'")
+        video_count = await conn.fetchval("SELECT COUNT(*) FROM media_hashes WHERE media_type = 'video' AND main_category = 'nsfw'")
+        vip_media_count = await conn.fetchval('SELECT COUNT(*) FROM vip_media_hashes')
+        total_stars = await conn.fetchval('SELECT SUM(total_stars_spent) FROM users')
+        total_stars = total_stars if total_stars else 0
+        
+    stats_text = (
+        "📊 <b>Bot İstatistikleri</b>\n\n"
+        f"👥 Toplam Kullanıcı: <b>{total_users}</b>\n"
+        f"👑 Aktif VIP Üye: <b>{vip_users}</b>\n\n"
+        f"🖼️ Havuzdaki Fotoğraf: <b>{photo_count}</b>\n"
+        f"🎥 Havuzdaki Video: <b>{video_count}</b>\n"
+        f"💎 VIP Havuz Medyası: <b>{vip_media_count}</b>\n\n"
+        f"⭐️ Kazanılan Toplam Yıldız: <b>{total_stars}</b>"
+    )
+    
+    await message.answer(stats_text, parse_mode="HTML")
+
+@router.message(Command("createcode"))
+async def cmd_createcode(message: Message, db: Pool):
+    if not is_owner(message): return
+    args = message.text.split()
+    if len(args) < 6:
+        return await message.answer("Kullanım: /createcode [Kod_Adı] [Kullanım_Sınırı] [Foto_Jeton] [Video_Jeton] [VIP_Gün]\nÖrnek: /createcode YUZKISI 100 5 5 0")
+    
+    code = args[1].upper()
+    try:
+        max_uses = int(args[2])
+        photo = int(args[3])
+        video = int(args[4])
+        vip = int(args[5])
+    except ValueError:
+        return await message.answer("Lütfen sayısal değerleri doğru girin.")
+        
+    import asyncpg
+    async with db.acquire() as conn:
+        try:
+            await conn.execute('''
+                INSERT INTO promo_codes (code, max_uses, photo_reward, video_reward, vip_days)
+                VALUES ($1, $2, $3, $4, $5)
+            ''', code, max_uses, photo, video, vip)
+            await message.answer(f"✅ Hediye Kodu Başarıyla Oluşturuldu!\n\n🎟️ Kod: <code>{code}</code>\n👥 Sınır: {max_uses} Kişi\n🎁 Ödüller: {photo} Foto, {video} Video, {vip} Gün VIP", parse_mode="HTML")
+        except asyncpg.exceptions.UniqueViolationError:
+            await message.answer("❌ Bu kod zaten mevcut.")
+
+@router.message(Command("setup_topics"))
+async def cmd_setup_topics(message: Message, db: Pool):
+    if not is_owner(message): return
+    await message.answer("⏳ Kategoriler için Forum Konuları oluşturuluyor...")
+    
+    import asyncio
+    from keyboards.inline import get_main_categories
+    success = 0
+    try:
+        mains = get_main_categories()
+        for main_cat, data in mains.items():
+            for sub_cat in data.get("sub_categories", []):
+                # Check if topic already exists in DB
+                async with db.acquire() as conn:
+                    exists = await conn.fetchval('SELECT thread_id FROM category_topics WHERE category = $1', sub_cat)
+                    if exists: continue
+                
+                # Create forum topic
+                topic = await message.bot.create_forum_topic(chat_id=config.CONTENT_GROUP_ID, name=sub_cat)
+                
+                async with db.acquire() as conn:
+                    await conn.execute('''
+                        INSERT INTO category_topics (category, main_category, thread_id)
+                        VALUES ($1, $2, $3)
+                    ''', sub_cat, main_cat, topic.message_thread_id)
+                success += 1
+                await asyncio.sleep(1.5) # Flood control
+                
+        await message.answer(f"✅ İşlem tamamlandı. {success} adet yeni konu oluşturuldu ve veritabanına kaydedildi.")
+    except Exception as e:
+        await message.answer(f"❌ Hata: {e}\n\n*Not: Havuz grubunun (CONTENT_GROUP_ID) 'Konular (Topics)' özelliğinin açık olduğundan ve botun grupta Yönetici olduğundan emin olun!*")
+
+@router.message(Command("ban"))
+async def cmd_ban(message: Message, db: Pool):
+    if not await is_mod_or_owner(message, db): return
+    args = message.text.split()
+    target_id = extract_target_id(message, args)
+    if not target_id:
+        return await message.answer("Kullanım: /ban [Kullanıcı_ID] veya mesaja yanıt verin.")
+    async with db.acquire() as conn:
+        await conn.execute('UPDATE users SET is_banned = TRUE WHERE user_id = $1', target_id)
+    await message.answer(f"✅ {target_id} ID'li kullanıcı SÜRESİZ BANLANDI.")
+
+@router.message(Command("unban"))
+async def cmd_unban(message: Message, db: Pool):
+    if not await is_mod_or_owner(message, db): return
+    args = message.text.split()
+    target_id = extract_target_id(message, args)
+    if not target_id:
+        return await message.answer("Kullanım: /unban [Kullanıcı_ID] veya mesaja yanıt verin.")
+    async with db.acquire() as conn:
+        await conn.execute('UPDATE users SET is_banned = FALSE, warnings = 0 WHERE user_id = $1', target_id)
+    await message.answer(f"✅ {target_id} ID'li kullanıcının yasağı kaldırıldı ve uyarıları sıfırlandı.")
+
+@router.message(Command("warn"))
+async def cmd_warn(message: Message, db: Pool):
+    if not await is_mod_or_owner(message, db): return
+    args = message.text.split()
+    target_id = extract_target_id(message, args)
+    if not target_id:
+        return await message.answer("Kullanım: /warn [Kullanıcı_ID] veya mesaja yanıt verin.")
+    async with db.acquire() as conn:
+        await conn.execute('UPDATE users SET warnings = warnings + 1 WHERE user_id = $1', target_id)
+        warns = await conn.fetchval('SELECT warnings FROM users WHERE user_id = $1', target_id)
+        if warns >= 3:
+            await conn.execute('UPDATE users SET is_banned = TRUE WHERE user_id = $1', target_id)
+            await message.answer(f"⚠️ {target_id} ID'li kullanıcıya 1 uyarı eklendi. Toplam Uyarı: {warns}/3\n🚨 Kullanıcı 3 uyarı sınırını geçtiği için OTOMATİK BANLANDI!")
+        else:
+            await message.answer(f"⚠️ {target_id} ID'li kullanıcıya 1 uyarı eklendi. Toplam Uyarı: {warns}/3")
+
+@router.message(Command("unwarn"))
+async def cmd_unwarn(message: Message, db: Pool):
+    if not await is_mod_or_owner(message, db): return
+    args = message.text.split()
+    target_id = extract_target_id(message, args)
+    if not target_id:
+        return await message.answer("Kullanım: /unwarn [Kullanıcı_ID] veya mesaja yanıt verin.")
+    async with db.acquire() as conn:
+        await conn.execute('UPDATE users SET warnings = GREATEST(0, warnings - 1) WHERE user_id = $1', target_id)
+        warns = await conn.fetchval('SELECT warnings FROM users WHERE user_id = $1', target_id)
+    await message.answer(f"✅ {target_id} ID'li kullanıcının 1 uyarısı silindi. Mevcut Uyarı: {warns}/3")

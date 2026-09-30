@@ -1,0 +1,896 @@
+from aiogram import Router, F
+from aiogram.types import CallbackQuery, Message
+from aiogram.exceptions import TelegramBadRequest
+from aiogram.fsm.context import FSMContext
+from asyncpg import Pool
+import config
+import imagehash
+from PIL import Image
+import io
+
+from keyboards.inline import get_main_menu, get_sub_categories_menu, get_cancel_menu, get_report_menu, get_admin_delete_menu, get_log_actions_menu, get_download_success_menu, get_finish_upload_menu
+from states import UploadState, DownloadState
+from aiogram.utils.keyboard import InlineKeyboardBuilder
+from aiogram.types import InlineKeyboardButton
+import asyncio
+import logging
+
+logger = logging.getLogger(__name__)
+
+router = Router()
+
+# --- ANA MENÜ YÖNLENDİRMELERİ ---
+@router.callback_query(F.data == "menu_ref")
+async def show_ref_menu(call: CallbackQuery, db: Pool):
+    user_id = call.from_user.id
+    async with db.acquire() as conn:
+        user = await conn.fetchrow('SELECT referral_count FROM users WHERE user_id = $1', user_id)
+        if not user:
+            return await call.answer("Hata oluştu.")
+            
+    bot_info = await call.bot.get_me()
+    text = (
+        "👥 <b>Referans (Davet) Sistemi</b>\n\n"
+        f"Davet Ettiğin Kişi Sayısı: <b>{user['referral_count']}</b>\n\n"
+        "🔗 <b>Davet Linkin:</b>\n"
+        f"<code>https://t.me/{bot_info.username}?start={user_id}</code>\n\n"
+        "<i>Bu linkle bota katılan her kişi için <b>6 Jeton (2 Foto, 4 Video)</b> kazanırsın!</i>\n"
+        "<i>Ayrıca her 10 davette 1 Günlük VIP kazanırsın!</i>"
+    )
+    
+    from keyboards.inline import get_ref_menu
+    try:
+        await call.message.edit_text(text, reply_markup=get_ref_menu(user_id, bot_info.username), parse_mode="HTML")
+    except TelegramBadRequest:
+        pass
+    await call.answer()
+
+@router.callback_query(F.data == "menu_main")
+async def back_to_main(call: CallbackQuery, state: FSMContext, db: Pool):
+    await state.clear()
+    from utils import get_profile_text
+    info_text = await get_profile_text(call.from_user.id, db, call.bot)
+    bot_info = await call.bot.get_me()
+    
+    try:
+        await call.message.edit_text(
+            info_text,
+            reply_markup=get_main_menu(call.from_user.id, bot_info.username),
+            parse_mode="HTML"
+        )
+    except TelegramBadRequest:
+        pass
+    await call.answer()
+
+@router.callback_query(F.data == "menu_upload")
+async def start_upload(call: CallbackQuery, state: FSMContext, db: Pool):
+    main_cat = "nsfw"
+    await state.clear()
+    await state.update_data(main_category=main_cat)
+    await state.set_state(UploadState.waiting_for_category)
+    
+    counts = {}
+    async with db.acquire() as conn:
+        user = await conn.fetchrow('SELECT nsfw_photo_tokens, nsfw_video_tokens FROM users WHERE user_id = $1', call.from_user.id)
+        rows = await conn.fetch('SELECT category, COUNT(*) FROM media_hashes WHERE main_category = $1 GROUP BY category', main_cat)
+        for row in rows:
+            counts[row['category']] = row['count']
+            
+    photo_t = user[f'{main_cat}_photo_tokens']
+    video_t = user[f'{main_cat}_video_tokens']
+    
+    try:
+        await call.message.edit_text(
+            f"📤 <b>İçerik Yükle</b>\n"
+            f"🪙 Jetonların: {photo_t} Fotoğraf | {video_t} Video\n\n"
+            f"Lütfen bir kategori seç:\n(Parantez içindeki sayılar o kategorideki toplam medya sayılarıdır)",
+            reply_markup=get_sub_categories_menu(main_cat, "upload", counts),
+            parse_mode="HTML"
+        )
+    except TelegramBadRequest:
+        pass
+    await call.answer()
+
+
+@router.callback_query(F.data.in_(["menu_download", "menu_dl"]))
+async def start_download(call: CallbackQuery, state: FSMContext, db: Pool):
+    main_cat = "nsfw"
+    counts = {}
+    async with db.acquire() as conn:
+        user = await conn.fetchrow('SELECT is_banned, warnings, nsfw_photo_tokens, nsfw_video_tokens FROM users WHERE user_id = $1', call.from_user.id)
+        if user and (user['is_banned'] or user['warnings'] >= 3):
+            await call.answer("❌ Hesabınız kural ihlali nedeniyle yasaklanmıştır!", show_alert=True)
+            return
+            
+        rows = await conn.fetch('''
+            SELECT category, COUNT(*) FROM media_hashes 
+            WHERE uploader_id != $1 
+            AND main_category = $2
+            AND message_id NOT IN (SELECT message_id FROM user_seen_media WHERE user_id = $1)
+            GROUP BY category
+        ''', call.from_user.id, main_cat)
+        for row in rows:
+            counts[row['category']] = row['count']
+            
+    await state.clear()
+    await state.update_data(main_category=main_cat)
+    await state.set_state(DownloadState.waiting_for_category)
+    
+    photo_t = user[f'{main_cat}_photo_tokens']
+    video_t = user[f'{main_cat}_video_tokens']
+    
+    try:
+        await call.message.edit_text(
+            f"📥 <b>İçerik Al</b>\n"
+            f"🪙 Jetonların: {photo_t} Fotoğraf | {video_t} Video\n\n"
+            f"Hangi kategoriden içerik almak istiyorsun?",
+            reply_markup=get_sub_categories_menu(main_cat, "dl", counts),
+            parse_mode="HTML"
+        )
+    except TelegramBadRequest:
+        pass
+    await call.answer()
+
+
+@router.callback_query(F.data.startswith("cat_dl_"))
+async def category_selected_for_download(call: CallbackQuery, state: FSMContext, db: Pool):
+    data_parts = call.data.split("_")
+    category = data_parts[2]
+    
+    data = await state.get_data()
+    main_cat = data.get("main_category", "nsfw")
+    await state.update_data(category=category)
+    
+    logger.info(f"Category selected for download: {category} | callback_data: {call.data}")
+    from keyboards.inline import get_download_type_menu
+    
+    try:
+        await call.message.edit_text(
+            f"📂 Seçilen Kategori: <b>{category}</b>\n\n"
+            "İçerik almak için türü seçin:\n\n"
+            "💡 <b>Bilgi:</b> Alacağın her 1 fotoğraf 1 Fotoğraf Jetonu, her 1 video ise 2 Video Jetonu harcar.",
+            reply_markup=get_download_type_menu(category),
+            parse_mode="HTML"
+        )
+    except TelegramBadRequest:
+        pass
+    await call.answer()
+
+@router.callback_query(F.data.startswith("dltype_"))
+async def select_download_type(call: CallbackQuery, state: FSMContext, db: Pool):
+    logger.info(f"Download type selected | callback_data: {call.data}")
+    parts = call.data.split("_")
+    
+    category = parts[1]
+    dl_type = parts[2] # photo or video
+        
+    data = await state.get_data()
+    main_cat = data.get("main_category", "nsfw")
+    type_tr = "Fotoğraf" if dl_type == "photo" else "Video"
+    
+    logger.info(f"Resolved main_cat: {main_cat}, category: {category}, dl_type: {dl_type}")
+    
+    # Check tokens
+    async with db.acquire() as conn:
+        user = await conn.fetchrow(f'SELECT {main_cat}_{dl_type}_tokens, vip_until, free_pulls_today, vip_started_at, last_free_pull_day FROM users WHERE user_id = $1', call.from_user.id)
+        if not user: return
+        
+        token_col = f'{main_cat}_{dl_type}_tokens'
+        tokens = user[token_col]
+        
+        from datetime import datetime
+        now = datetime.now()
+        
+        is_vip = False
+        current_vip_day = -1
+        vip_started = user['vip_started_at']
+        
+        if user['vip_until'] and user['vip_until'] > now:
+            is_vip = True
+            if vip_started:
+                current_vip_day = int((now - vip_started).total_seconds() / 86400)
+            
+        last_free_pull = user['last_free_pull_day']
+        free_pulls_today = user['free_pulls_today'] if last_free_pull == current_vip_day else 0
+        
+        cost = 1 if dl_type == "photo" else 2
+        used_free_pull = False
+        if is_vip and free_pulls_today + cost <= 10:
+            used_free_pull = True
+            
+        if not used_free_pull:
+            if tokens is None or tokens < cost:
+                await call.answer(f"❌ Yeterli {type_tr} Jetonun yok! {type_tr} almak için en az {cost} {main_cat.upper()} jetonuna ihtiyacın var.", show_alert=True)
+                return
+        
+        # Get media
+        media = await conn.fetchrow('''
+            SELECT id, message_id FROM media_hashes 
+            WHERE category = $1 AND media_type = $2 AND main_category = $4
+            AND uploader_id != $3
+            AND message_id NOT IN (SELECT message_id FROM user_seen_media WHERE user_id = $3)
+            ORDER BY RANDOM() LIMIT 1
+        ''', category, dl_type, call.from_user.id, main_cat)
+        
+        if not media:
+            await call.answer(f"Maalesef {category} havuzunda şu an senin için uygun (daha önce görmediğin) yeni bir {type_tr.lower()} yok!", show_alert=True)
+            return
+            
+        # Parayı kes
+        if used_free_pull:
+            await conn.execute('''
+                UPDATE users 
+                SET free_pulls_today = CASE WHEN last_free_pull_day = $2 THEN free_pulls_today + $3 ELSE $3 END,
+                    last_free_pull_day = $2
+                WHERE user_id = $1
+            ''', call.from_user.id, current_vip_day, cost)
+        else:
+            await conn.execute(f'UPDATE users SET {token_col} = {token_col} - $2 WHERE user_id = $1', call.from_user.id, cost)
+            
+    # Media gönder
+    try:
+        await call.bot.copy_message(
+            chat_id=call.from_user.id,
+            from_chat_id=config.CONTENT_GROUP_ID,
+            message_id=media['message_id'],
+            caption="\u200b",
+            reply_markup=get_report_menu(media['message_id'])
+        )
+    except Exception as e:
+        logger.error(f"Download copy_message error: {e}")
+        await call.answer("İçerik getirilirken hata oluştu. Lütfen tekrar dene.", show_alert=True)
+        async with db.acquire() as conn:
+            if used_free_pull:
+                await conn.execute('UPDATE users SET free_pulls_today = free_pulls_today - $2 WHERE user_id = $1', call.from_user.id, cost)
+            else:
+                await conn.execute(f'UPDATE users SET {token_col} = {token_col} + $2 WHERE user_id = $1', call.from_user.id, cost)
+        return
+
+    # Aşağıdaki işlemler hata verse de jeton iade edilmez, içerik ulaştı
+    try:
+        counts = {}
+        async with db.acquire() as conn:
+            await conn.execute('INSERT INTO user_seen_media (user_id, message_id) VALUES ($1, $2) ON CONFLICT DO NOTHING', call.from_user.id, media['message_id'])
+            
+            rows = await conn.fetch('''
+                SELECT category, COUNT(*) FROM media_hashes 
+                WHERE media_type = $1 AND main_category = $3
+                AND uploader_id != $2
+                AND message_id NOT IN (SELECT message_id FROM user_seen_media WHERE user_id = $2)
+                GROUP BY category
+            ''', dl_type, call.from_user.id, main_cat)
+            for row in rows:
+                counts[row['category']] = row['count']
+        
+        try:
+            await call.message.delete()
+        except Exception:
+            pass
+        
+        msg_text = f"✅ <b>{category}</b> havuzundan {type_tr.lower()} başarıyla teslim edildi!"
+        if used_free_pull:
+            msg_text += f"\n🎁 VIP Bedava Hakkı Kullanıldı! (Kalan: {10 - (free_pulls_today + cost)}/10)"
+            
+        msg_text += f"\n\nFarklı veya aynı kategoriden tekrar {type_tr.lower()} almak için aşağıdaki menüyü kullanabilirsin."
+        
+        from keyboards.inline import get_sub_categories_menu
+        await call.message.answer(
+            msg_text,
+            reply_markup=get_sub_categories_menu(main_cat, "dl", counts),
+            parse_mode="HTML"
+        )
+    except Exception as e:
+        logger.error(f"Post-download error: {e}")
+
+
+
+# --- KATEGORİ SEÇİMİ (YÜKLEME) ---
+@router.callback_query(F.data.startswith("cat_upload_"))
+async def category_selected_for_upload(call: CallbackQuery, state: FSMContext):
+    category = call.data.split("_")[2]
+    await state.update_data(category=category, uploaded_photos=0, uploaded_videos=0, duplicate_count=0, limit_hit=False)
+    await state.set_state(UploadState.waiting_for_media)
+    
+    await call.message.delete()
+    
+    from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
+    from aiogram.utils.keyboard import InlineKeyboardBuilder
+    builder = InlineKeyboardBuilder()
+    builder.add(InlineKeyboardButton(text="✅ Yüklemeyi Tamamla", callback_data="upload_done"))
+    builder.add(InlineKeyboardButton(text="🔙 İptal / Ana Menü", callback_data="menu_main"))
+    builder.adjust(1)
+    
+    await call.message.answer(
+        f"📂 Seçilen Kategori: <b>{category}</b>\n\n"
+        "Takaslamak istediğiniz fotoğrafı, videoyu veya dosyayı şimdi gönderebilirsiniz. <b>Tüm yüklemeleriniz bittikten sonra aşağıdaki butona basmayı unutmayın!</b>\n\n"
+        "💡 <b>Bilgi:</b> Yüklediğin her 1 fotoğraf sana 1 Fotoğraf Jetonu, her 1 video ise 1 Video Jetonu kazandırır.\n\n"
+        "ℹ️ <i>Unutma: Alakasız içerikler şikayet edilirse uyarı ve ceza alırsın.</i>",
+        reply_markup=builder.as_markup(),
+        parse_mode="HTML"
+    )
+    await call.answer()
+
+user_upload_locks = {}
+
+@router.callback_query(F.data == "upload_done")
+async def finish_upload(call: CallbackQuery, state: FSMContext, db: Pool):
+    user_id = call.from_user.id
+    if user_id in user_upload_locks and user_upload_locks[user_id].locked():
+        return await call.answer("⏳ İçerikleriniz arka planda işleniyor. Lütfen birkaç saniye bekleyip tekrar tıklayın...", show_alert=True)
+        
+    data = await state.get_data()
+    photos = data.get("uploaded_photos", 0)
+    videos = data.get("uploaded_videos", 0)
+    dups = data.get("duplicate_count", 0)
+    limit_hit = data.get("limit_hit", False)
+    category = data.get("category", "")
+    
+    count = photos + videos
+    
+    limit_text = f"\n❌ <b>Günlük yükleme sınırına ulaştığın için bazı içerikler reddedildi.</b>" if limit_hit else ""
+    dup_text = f"\n⚠️ {dups} içerik zaten havuzda mevcut olduğu için atlandı." if dups > 0 else ""
+    
+    msg_text = ""
+    if count == 0:
+        msg_text = f"Herhangi bir yeni içerik yüklenmedi.{dup_text}{limit_text}"
+    else:
+        reward_text = []
+        if photos > 0: reward_text.append(f"<b>{photos} Fotoğraf Jetonu</b>")
+        if videos > 0: reward_text.append(f"<b>{videos} Video Jetonu</b>")
+        
+        msg_text = (f"✅ <b>{category}</b> kategorisine {count} adet içerik başarıyla yüklendi!{dup_text}{limit_text}\n"
+                    f"Hesabına {' ve '.join(reward_text)} eklendi.")
+                    
+    try:
+        await call.message.edit_text(msg_text, parse_mode="HTML")
+    except:
+        await call.message.answer(msg_text, parse_mode="HTML")
+    
+    from utils import get_profile_text
+    from keyboards.inline import get_main_menu
+    bot_info = await call.bot.get_me()
+    info_text = await get_profile_text(call.from_user.id, db, call.bot)
+    await call.message.answer(info_text, reply_markup=get_main_menu(call.from_user.id, bot_info.username), parse_mode="HTML")
+    await state.clear()
+
+# --- MEDYA YAKALAMA VE HAVUZA İLETME ---
+@router.message(UploadState.waiting_for_media, F.photo | F.video | F.document)
+async def handle_media_upload(message: Message, state: FSMContext, db: Pool):
+    user_id = message.from_user.id
+    if user_id not in user_upload_locks:
+        user_upload_locks[user_id] = asyncio.Lock()
+        
+    async with user_upload_locks[user_id]:
+        await _process_media_upload(message, state, db)
+
+async def _process_media_upload(message: Message, state: FSMContext, db: Pool):
+    data = await state.get_data()
+    category = data.get("category")
+    main_cat = data.get("main_category", "nsfw") # varsayılan normal
+    user_id = message.from_user.id
+    group_id = message.media_group_id
+    
+    if message.document:
+        if not message.document.mime_type or not message.document.mime_type.startswith("image/"):
+            if not group_id:
+                await message.answer("Lütfen sadece resim/video dosyası gönderin!")
+            return
+            
+        # Convert document to photo using a temp message in LOG_CHANNEL
+        from aiogram.types import BufferedInputFile
+        file = await message.bot.get_file(message.document.file_id)
+        downloaded = await message.bot.download_file(file.file_path)
+        downloaded.seek(0)
+        photo_file = BufferedInputFile(downloaded.read(), filename="image.jpg")
+        
+        try:
+            temp_msg = await message.bot.send_photo(chat_id=config.LOG_CHANNEL_ID, photo=photo_file)
+            file_id = temp_msg.photo[-1].file_id
+            file_hash = temp_msg.photo[-1].file_unique_id
+            await temp_msg.delete()
+        except Exception as e:
+            if not group_id:
+                await message.answer("Dosya dönüştürülürken hata oluştu.")
+            return
+            
+        media_type = "photo"
+        is_document = True
+    else:
+        file_id = message.photo[-1].file_id if message.photo else message.video.file_id
+        file_hash = message.photo[-1].file_unique_id if message.photo else message.video.file_unique_id
+        media_type = "photo" if message.photo else "video"
+        is_document = False
+        
+    phash_str = None
+    
+    async def update_state(media_t=None, is_dup=False, is_limit=False):
+        photos = data.get("uploaded_photos", 0)
+        videos = data.get("uploaded_videos", 0)
+        dups = data.get("duplicate_count", 0)
+        limit = data.get("limit_hit", False)
+        
+        if is_dup: dups += 1
+        elif is_limit: limit = True
+        elif media_t == "photo": photos += 1
+        elif media_t == "video": videos += 1
+        
+        data["uploaded_photos"] = photos
+        data["uploaded_videos"] = videos
+        data["duplicate_count"] = dups
+        data["limit_hit"] = limit
+        
+        await state.update_data(uploaded_photos=photos, uploaded_videos=videos, duplicate_count=dups, limit_hit=limit)
+
+    async with db.acquire() as conn:
+        user_row = await conn.fetchrow('SELECT is_banned, warnings, trust_score, uploads_today, last_upload_date, vip_until FROM users WHERE user_id = $1', user_id)
+        if user_row and (user_row['is_banned'] or user_row['warnings'] >= 3):
+            if not group_id:
+                await message.answer("❌ Hesabınız çok fazla kural ihlali (3/3 Uyarı) nedeniyle kalıcı olarak yasaklanmıştır!")
+            await state.clear()
+            return
+            
+        trust_score = user_row['trust_score'] if user_row and user_row['trust_score'] is not None else 0
+        
+        from datetime import datetime
+        now = datetime.now()
+        current_date = now.date()
+        
+        is_vip = user_row['vip_until'] and user_row['vip_until'] > now
+        upload_limit = 100 if is_vip else 50
+        if user_id == config.ADMIN_ID:
+            upload_limit = 999999
+        
+        last_up = user_row['last_upload_date']
+        uploads_today = user_row['uploads_today'] if last_up == current_date else 0
+        
+        if uploads_today >= upload_limit:
+            await update_state(is_limit=True)
+            return
+
+    # 1. Birebir Aynı Dosya Kontrolü (Hash ve Pending)
+    async with db.acquire() as conn:
+        exists = await conn.fetchval('SELECT id FROM media_hashes WHERE file_hash = $1', file_hash)
+        if not exists:
+            exists = await conn.fetchval('SELECT id FROM pending_media WHERE file_hash = $1', file_hash)
+            
+        if exists:
+            await update_state(media_type, is_dup=True)
+            return
+            
+    # 2. DERİN KOPYA KONTROLÜ (Görsel Algısal Hash - pHash)
+    if media_type == "photo":
+        if not group_id:
+            await message.bot.send_chat_action(chat_id=message.chat.id, action="upload_photo")
+        try:
+            if is_document:
+                # We already downloaded it above! But the temp message is deleted.
+                # Actually, `downloaded` is out of scope. We will just re-download the NEW file_id.
+                pass
+            
+            file = await message.bot.get_file(file_id)
+            downloaded = await message.bot.download_file(file.file_path)
+            img = Image.open(downloaded)
+            phash = imagehash.phash(img)
+            phash_str = str(phash)
+            
+            async with db.acquire() as conn:
+                records = await conn.fetch('SELECT phash FROM media_hashes WHERE phash IS NOT NULL')
+                for record in records:
+                    existing_hash = imagehash.hex_to_hash(record['phash'])
+                    if phash - existing_hash < 5:
+                        await update_state(media_type, is_dup=True)
+                        return
+        except Exception as e:
+            print(f"Hash Hesaplama Hatası: {e}")
+
+    
+    # 2. Medyayı havuza doğrudan yükle (Tüm içerikler anında onaylanır)
+    try:
+        await asyncio.sleep(1.5) # Yüksek FloodControl riski taşıdığı için süreyi uzattık (Telegram limitlerine takılmamak için)
+        
+        # Fetch topic thread_id
+        async with db.acquire() as conn:
+            thread_id = await conn.fetchval('SELECT thread_id FROM category_topics WHERE category = $1', category)
+            
+        # We must use send_photo if it was originally a document to prevent sending it as a document.
+        if is_document:
+            sent_msg = await message.bot.send_photo(
+                chat_id=config.CONTENT_GROUP_ID,
+                message_thread_id=thread_id,
+                photo=file_id,
+                caption=f"Kategori: {category}\nGönderen ID: <code>{user_id}</code>",
+                parse_mode="HTML",
+                reply_markup=get_admin_delete_menu()
+            )
+        else:
+            sent_msg = await message.copy_to(
+                chat_id=config.CONTENT_GROUP_ID,
+                message_thread_id=thread_id,
+                caption=f"Kategori: {category}\nGönderen ID: <code>{user_id}</code>",
+                parse_mode="HTML",
+                reply_markup=get_admin_delete_menu()
+            )
+    except Exception as e:
+        if not group_id:
+            await message.answer("Sistemsel bir hata oluştu.")
+        print(f"Hata: {e}")
+        return
+    
+    async with db.acquire() as conn:
+        await conn.execute('''
+            INSERT INTO media_hashes (file_hash, uploader_id, message_id, category, main_category, phash, media_type)
+            VALUES ($1, $2, $3, $4, $5, $6, $7)
+        ''', file_hash, user_id, sent_msg.message_id, category, main_cat, phash_str, media_type)
+        
+        token_col = f"{main_cat}_photo_tokens" if media_type == "photo" else f"{main_cat}_video_tokens"
+        await conn.execute(f'''
+            UPDATE users 
+            SET {token_col} = {token_col} + 1,
+                uploads_today = CASE WHEN last_upload_date = $2 THEN uploads_today + 1 ELSE 1 END,
+                last_upload_date = $2
+            WHERE user_id = $1
+        ''', user_id, current_date)
+    
+    await update_state(media_type)
+
+
+# --- ADMİN ONAY İŞLEMLERİ (ÖN ONAY SİSTEMİ) ---
+@router.callback_query(F.data.startswith("app_"))
+async def approve_single(call: CallbackQuery, db: Pool):
+    pending_id = int(call.data.split("_")[1])
+    async with db.acquire() as conn:
+        media = await conn.fetchrow('SELECT * FROM pending_media WHERE id = $1', pending_id)
+        if not media:
+            await call.answer("Bu içerik zaten işlenmiş!", show_alert=True)
+            return
+            
+        try:
+            from keyboards.inline import get_admin_delete_menu
+            sent_msg = await call.bot.copy_message(
+                chat_id=config.CONTENT_GROUP_ID,
+                from_chat_id=call.message.chat.id,
+                message_id=call.message.message_id,
+                caption=f"Kategori: {media['category']}\nGönderen ID: <code>{media['uploader_id']}</code>\n🛡️ Onaylandı",
+                parse_mode="HTML",
+                reply_markup=get_admin_delete_menu()
+            )
+            
+            await conn.execute('''
+                INSERT INTO media_hashes (file_hash, uploader_id, message_id, category, main_category, phash, media_type)
+                VALUES ($1, $2, $3, $4, $5, $6, $7)
+            ''', media['file_hash'], media['uploader_id'], sent_msg.message_id, media['category'], media['main_category'], media['phash'], media['media_type'])
+            
+            main_cat = media['main_category']
+            token_col = f"{main_cat}_photo_tokens" if media['media_type'] == "photo" else f"{main_cat}_video_tokens"
+            type_tr = "Fotoğraf Jetonu" if media['media_type'] == "photo" else "Video Jetonu"
+            
+            await conn.execute(f'UPDATE users SET {token_col} = {token_col} + 1, trust_score = trust_score + 1 WHERE user_id = $1', media['uploader_id'])
+            await conn.execute('DELETE FROM pending_media WHERE id = $1', pending_id)
+            
+            try:
+                await call.bot.send_message(media['uploader_id'], f"🎉 <b>{media['category']}</b> kategorisine gönderdiğiniz içerik ONAYLANDI! +1 {type_tr} kazandınız.", parse_mode="HTML")
+            except: pass
+            
+            await call.message.edit_caption(caption=f"✅ İçerik ONAYLANDI ve havuza eklendi.\nGönderen: <code>{media['uploader_id']}</code>", parse_mode="HTML")
+        except Exception as e:
+            print(f"Onaylama hatasi: {e}")
+
+@router.callback_query(F.data.startswith("rej_"))
+async def reject_single(call: CallbackQuery, db: Pool):
+    pending_id = int(call.data.split("_")[1])
+    async with db.acquire() as conn:
+        media = await conn.fetchrow('SELECT * FROM pending_media WHERE id = $1', pending_id)
+        if not media:
+            try: await call.message.delete()
+            except: pass
+            return
+            
+        await conn.execute('UPDATE users SET trust_score = trust_score - 1 WHERE user_id = $1', media['uploader_id'])
+        await conn.execute('DELETE FROM pending_media WHERE id = $1', pending_id)
+        
+        try:
+            await call.bot.send_message(media['uploader_id'], f"❌ <b>{media['category']}</b> kategorisine gönderdiğiniz içerik REDDEDİLDİ!", parse_mode="HTML")
+        except: pass
+        
+        await call.message.edit_caption(caption=f"❌ İçerik REDDEDİLDİ.\nGönderen: <code>{media['uploader_id']}</code>", parse_mode="HTML")
+
+@router.callback_query(F.data.startswith("appg_"))
+async def approve_album(call: CallbackQuery, db: Pool):
+    group_id = call.data.split("_")[1]
+    async with db.acquire() as conn:
+        medias = await conn.fetch('SELECT * FROM pending_media WHERE group_id = $1', group_id)
+        if not medias:
+            await call.answer("Bu albüm zaten işlenmiş!", show_alert=True)
+            return
+            
+        uploader_id = medias[0]['uploader_id']
+        category = medias[0]['category']
+        count = len(medias)
+        photo_count = sum(1 for m in medias if m['media_type'] == 'photo')
+        video_count = sum(1 for m in medias if m['media_type'] == 'video')
+        
+        from keyboards.inline import get_admin_delete_menu
+        for media in medias:
+            try:
+                if media['media_type'] == 'photo':
+                    sent_msg = await call.bot.send_photo(chat_id=config.CONTENT_GROUP_ID, photo=media['file_id'], caption=f"Kategori: {category}\nGönderen ID: <code>{uploader_id}</code>\n🛡️ Albümden Onaylandı", parse_mode="HTML", reply_markup=get_admin_delete_menu())
+                else:
+                    sent_msg = await call.bot.send_video(chat_id=config.CONTENT_GROUP_ID, video=media['file_id'], caption=f"Kategori: {category}\nGönderen ID: <code>{uploader_id}</code>\n🛡️ Albümden Onaylandı", parse_mode="HTML", reply_markup=get_admin_delete_menu())
+                    
+                await conn.execute('INSERT INTO media_hashes (file_hash, uploader_id, message_id, category, main_category, phash, media_type) VALUES ($1, $2, $3, $4, $5, $6, $7)', media['file_hash'], uploader_id, sent_msg.message_id, category, media['main_category'], media['phash'], media['media_type'])
+            except Exception as e:
+                print(e)
+                
+        main_cat = medias[0]['main_category']
+        await conn.execute(f'UPDATE users SET {main_cat}_photo_tokens = {main_cat}_photo_tokens + $1, {main_cat}_video_tokens = {main_cat}_video_tokens + $2, trust_score = trust_score + 1 WHERE user_id = $3', photo_count, video_count, uploader_id)
+        await conn.execute('DELETE FROM pending_media WHERE group_id = $1', group_id)
+        
+        reward_text = []
+        if photo_count > 0: reward_text.append(f"<b>{photo_count} Fotoğraf Jetonu</b>")
+        if video_count > 0: reward_text.append(f"<b>{video_count} Video Jetonu</b>")
+        
+        try:
+            await call.bot.send_message(uploader_id, f"🎉 <b>{category}</b> kategorisine gönderdiğiniz ALBÜM ({count} medya) ONAYLANDI! +{' ve +'.join(reward_text)} kazandınız.", parse_mode="HTML")
+        except: pass
+        
+        await call.message.edit_text(text=f"✅ Albüm ONAYLANDI ve havuza eklendi ({count} medya).\nGönderen: <code>{uploader_id}</code>", parse_mode="HTML")
+
+@router.callback_query(F.data.startswith("rejg_"))
+async def reject_album(call: CallbackQuery, db: Pool):
+    group_id = call.data.split("_")[1]
+    async with db.acquire() as conn:
+        medias = await conn.fetch('SELECT * FROM pending_media WHERE group_id = $1', group_id)
+        if not medias:
+            try: await call.message.delete()
+            except: pass
+            return
+            
+        uploader_id = medias[0]['uploader_id']
+        category = medias[0]['category']
+            
+        await conn.execute('UPDATE users SET trust_score = trust_score - 1 WHERE user_id = $1', uploader_id)
+        await conn.execute('DELETE FROM pending_media WHERE group_id = $1', group_id)
+        
+        try:
+            await call.bot.send_message(uploader_id, f"❌ <b>{category}</b> kategorisine gönderdiğiniz ALBÜM REDDEDİLDİ!", parse_mode="HTML")
+        except: pass
+        
+        await call.message.edit_text(text=f"❌ Albüm REDDEDİLDİ.\nGönderen: <code>{uploader_id}</code>", parse_mode="HTML")
+
+
+# --- ŞİKAYET ET (REPORT) AŞAMA 1 ---
+@router.callback_query(F.data.startswith("report_"))
+async def start_report(call: CallbackQuery):
+    reported_msg_id = int(call.data.split("_")[1])
+    from keyboards.inline import get_report_reasons_menu
+    await call.message.edit_caption(
+        caption="⚠️ <b>Şikayet Sistemi Kuralları:</b>\n<i>Haklı şikayette harcadığınız jeton iade edilir.\nAncak asılsız şikayetlerde ceza olarak <b>1 jetonunuz kesilir</b> ve sistem uyarısı alırsınız!</i>\n\nLütfen bir sebep seçin:",
+        reply_markup=get_report_reasons_menu(reported_msg_id),
+        parse_mode="HTML"
+    )
+
+@router.callback_query(F.data.startswith("cancel_rep_"))
+async def cancel_report(call: CallbackQuery):
+    reported_msg_id = int(call.data.split("_")[2])
+    from keyboards.inline import get_report_menu
+    await call.message.edit_caption(caption="\u200b", reply_markup=get_report_menu(reported_msg_id))
+
+# --- ŞİKAYET ET AŞAMA 2 (SEBEP SEÇİMİ) ---
+@router.callback_query(F.data.startswith("rep_"))
+async def handle_report_reason(call: CallbackQuery, db: Pool):
+    data_parts = call.data.split("_")
+    
+    # report callback could be rep_pedo_123, rep_cat_123, rep_spam_123
+    reason_code = data_parts[1]
+    reported_msg_id = int(data_parts[2])
+    
+    if reason_code not in ["pedo", "cat", "spam"]:
+        return # in case of other buttons like cancel_rep
+        
+    reason_texts = {
+        "pedo": "🚨 Pedofili İçeriği",
+        "cat": "❓ Kategori Alakasız",
+        "spam": "🗑️ Saçma İçerik"
+    }
+    reason_text = reason_texts.get(reason_code)
+    
+    reporter_id = call.from_user.id
+    
+    async with db.acquire() as conn:
+        media = await conn.fetchrow('SELECT uploader_id, category FROM media_hashes WHERE message_id = $1', reported_msg_id)
+        
+    if not media:
+        await call.answer("Bu içerik zaten havuzdan silinmiş!", show_alert=True)
+        await call.message.delete()
+        return
+        
+    uploader_id = media['uploader_id']
+    category = media['category']
+    
+    try:
+        from keyboards.inline import get_admin_report_menu
+        await call.bot.copy_message(
+            chat_id=config.LOG_CHANNEL_ID,
+            from_chat_id=config.CONTENT_GROUP_ID,
+            message_id=reported_msg_id,
+            caption=(
+                f"🚨 <b>YENİ ŞİKAYET</b> 🚨\n\n"
+                f"📂 <b>Kategori:</b> {category}\n"
+                f"⚠️ <b>Sebep:</b> <b>{reason_text}</b>\n"
+                f"👤 <b>Yükleyen:</b> <code>{uploader_id}</code>\n"
+                f"🕵️‍♂️ <b>Şikayet Eden:</b> <code>{reporter_id}</code>\n\n"
+                f"Lütfen aşağıdaki butonlardan aksiyon alın:"
+            ),
+            parse_mode="HTML",
+            reply_markup=get_admin_report_menu(reported_msg_id, reason_code)
+        )
+    except Exception as e:
+        print(f"Log kanalına gönderilemedi: {e}")
+    
+    await call.answer("Şikayetiniz alındı! İçerik ekranınızdan siliniyor...", show_alert=True)
+    try:
+        await call.message.delete()
+    except:
+        await call.message.edit_caption(caption="✅ Şikayetiniz incelemeye alındı.", reply_markup=None)
+
+# --- MODERATÖR AKSİYONLARI ---
+@router.callback_query(F.data.startswith("admrep_"))
+async def mod_process_report(call: CallbackQuery, db: Pool):
+    data_parts = call.data.split("_")
+    action = data_parts[1] # "ok" or "no"
+    message_id = int(data_parts[2])
+    reason_code = data_parts[3]
+    
+    # Retrieve user IDs from the caption
+    caption = call.message.caption
+    uploader_id = None
+    reporter_id = None
+    
+    import re
+    u_match = re.search(r"Yükleyen:\s+(\d+)", caption)
+    r_match = re.search(r"Şikayet Eden:\s+(\d+)", caption)
+    
+    if u_match: uploader_id = int(u_match.group(1))
+    if r_match: reporter_id = int(r_match.group(1))
+    
+    if not uploader_id or not reporter_id:
+        return await call.answer("Kullanıcı kimlikleri bulunamadı!")
+        
+    async with db.acquire() as conn:
+        media = await conn.fetchrow('SELECT media_type, main_category FROM media_hashes WHERE message_id = $1', message_id)
+        if not media and action != "no":
+            return await call.answer("İçerik havuzda yok!", show_alert=True)
+            
+        token_col = f"{media['main_category']}_photo_tokens" if media and media['media_type'] == "photo" else f"{media['main_category']}_video_tokens" if media else "nsfw_photo_tokens"
+        cost = 1 if media and media['media_type'] == "photo" else 2 if media else 1
+            
+        if reason_code == "pedo":
+            if action == "ok":
+                # Uploader SÜRESİZ BAN, Reporter Jeton İade
+                await conn.execute('UPDATE users SET is_banned = TRUE WHERE user_id = $1', uploader_id)
+                await conn.execute(f'UPDATE users SET {token_col} = {token_col} + $2 WHERE user_id = $1', reporter_id, cost)
+                await conn.execute('DELETE FROM media_hashes WHERE message_id = $1', message_id)
+                try: await call.bot.delete_message(chat_id=config.CONTENT_GROUP_ID, message_id=message_id)
+                except: pass
+                try: await call.bot.send_message(uploader_id, "🚨 <b>HESABINIZ YASAKLANDI!</b>\nÇocuk istismarı/Pedofili içeriği paylaştığınız için sistemden kalıcı olarak uzaklaştırıldınız.", parse_mode="HTML")
+                except: pass
+                try: await call.bot.send_message(reporter_id, "✅ <b>Şikayetiniz Sonuçlandı:</b>\nYaptığınız 'Pedofili' şikayeti haklı bulundu. Kullanıcı sistemden kalıcı olarak banlandı ve harcadığınız jeton iade edildi. Topluluğumuzu temiz tuttuğunuz için teşekkürler!", parse_mode="HTML")
+                except: pass
+                await call.message.edit_caption(caption=f"{caption}\n\n✅ <b>SONUÇ:</b> Şikayet onaylandı, içerik silindi, yükleyen banlandı, jeton iade edildi.", parse_mode="HTML")
+            else:
+                # Yanlış: Reporter'dan 2 Jeton ceza kesilir, uyarı verilir
+                await conn.execute(f'UPDATE users SET {token_col} = {token_col} - 2, warnings = warnings + 1 WHERE user_id = $1', reporter_id)
+                try: await call.bot.send_message(reporter_id, "❌ <b>Şikayetiniz Sonuçlandı:</b>\nYaptığınız 'Pedofili' şikayeti <b>ASILSIZ</b> bulundu. Ağır bir kuralı asılsız yere kullandığınız için hesabınızdan 2 ceza jetonu kesildi ve sicilinize uyarı işlendi.", parse_mode="HTML")
+                except: pass
+                await call.message.edit_caption(caption=f"{caption}\n\n❌ <b>SONUÇ:</b> Şikayet reddedildi, şikayetçiye 2 jeton ceza ve uyarı verildi.", parse_mode="HTML")
+                
+        elif reason_code == "cat":
+            if action == "ok":
+                # Önüne kategori listesi çıkar
+                from keyboards.inline import get_admin_report_category_menu
+                await call.message.edit_reply_markup(reply_markup=get_admin_report_category_menu(message_id))
+                return
+            else:
+                # Yanlış: Reporter'a 1 Uyarı
+                await conn.execute('UPDATE users SET warnings = warnings + 1 WHERE user_id = $1', reporter_id)
+                try: await call.bot.send_message(reporter_id, "❌ <b>Şikayetiniz Sonuçlandı:</b>\nYaptığınız 'Alakasız Kategori' şikayeti <b>ASILSIZ</b> bulundu. İçerik doğru kategoride olduğu için sicilinize 1 uyarı işlendi.", parse_mode="HTML")
+                except: pass
+                await call.message.edit_caption(caption=f"{caption}\n\n❌ <b>SONUÇ:</b> Şikayet reddedildi, şikayetçiye 1 uyarı verildi.", parse_mode="HTML")
+
+        elif reason_code == "spam":
+            if action == "ok":
+                # Gönderi silinir, Uploader'a 1 Uyarı eklenir. Reporter'a Jeton İade.
+                await conn.execute('UPDATE users SET warnings = warnings + 1 WHERE user_id = $1', uploader_id)
+                await conn.execute(f'UPDATE users SET {token_col} = {token_col} + $2 WHERE user_id = $1', reporter_id, cost)
+                await conn.execute('DELETE FROM media_hashes WHERE message_id = $1', message_id)
+                try: await call.bot.delete_message(chat_id=config.CONTENT_GROUP_ID, message_id=message_id)
+                except: pass
+                try: await call.bot.send_message(uploader_id, "⚠️ <b>UYARI!</b>\nYüklediğiniz bir içerik 'Saçma/Kalitesiz' bulunduğu için silindi ve sicilinize 1 uyarı işlendi.", parse_mode="HTML")
+                except: pass
+                try: await call.bot.send_message(reporter_id, "✅ <b>Şikayetiniz Sonuçlandı:</b>\nYaptığınız 'Saçma İçerik' şikayeti haklı bulundu. İçerik silindi, yükleyene uyarı verildi ve jetonunuz iade edildi.", parse_mode="HTML")
+                except: pass
+                await call.message.edit_caption(caption=f"{caption}\n\n✅ <b>SONUÇ:</b> Şikayet onaylandı, içerik silindi, yükleyene uyarı, şikayetçiye jeton iade.", parse_mode="HTML")
+            else:
+                # Yanlış: Reporter'a 1 Uyarı
+                await conn.execute('UPDATE users SET warnings = warnings + 1 WHERE user_id = $1', reporter_id)
+                try: await call.bot.send_message(reporter_id, "❌ <b>Şikayetiniz Sonuçlandı:</b>\nYaptığınız 'Saçma İçerik' şikayeti <b>ASILSIZ</b> bulundu. İçerik geçerli olduğu için sicilinize 1 uyarı işlendi.", parse_mode="HTML")
+                except: pass
+                await call.message.edit_caption(caption=f"{caption}\n\n❌ <b>SONUÇ:</b> Şikayet reddedildi, şikayetçiye 1 uyarı verildi.", parse_mode="HTML")
+
+        # Check for bans on 3 warnings (for uploader or reporter)
+        for u_id in [uploader_id, reporter_id]:
+            warns = await conn.fetchval('SELECT warnings FROM users WHERE user_id = $1', u_id)
+            if warns and warns >= 3:
+                await conn.execute('UPDATE users SET is_banned = TRUE WHERE user_id = $1', u_id)
+                try: await call.bot.send_message(u_id, "🚨 <b>HESABINIZ YASAKLANDI!</b>\n3 uyarı sınırına ulaştığınız için sistemden uzaklaştırıldınız.", parse_mode="HTML")
+                except: pass
+                
+@router.callback_query(F.data.startswith("admcat_"))
+async def mod_category_change(call: CallbackQuery, db: Pool):
+    data_parts = call.data.split("_")
+    message_id = int(data_parts[1])
+    new_cat = data_parts[2]
+    
+    caption = call.message.caption
+    uploader_id = None
+    reporter_id = None
+    import re
+    u_match = re.search(r"Yükleyen:\s+(\d+)", caption)
+    r_match = re.search(r"Şikayet Eden:\s+(\d+)", caption)
+    if u_match: uploader_id = int(u_match.group(1))
+    if r_match: reporter_id = int(r_match.group(1))
+    
+    if not uploader_id or not reporter_id:
+        return await call.answer("Kullanıcı kimlikleri bulunamadı!")
+        
+    async with db.acquire() as conn:
+        await conn.execute('UPDATE media_hashes SET category = $1 WHERE message_id = $2', new_cat, message_id)
+        media = await conn.fetchrow('SELECT media_type, main_category FROM media_hashes WHERE message_id = $1', message_id)
+        if media:
+            main_cat = media['main_category']
+            token_col = f"{main_cat}_photo_tokens" if media['media_type'] == "photo" else f"{main_cat}_video_tokens"
+            cost = 1 if media['media_type'] == "photo" else 2
+            
+            # Reporter'a Jeton İade, Uploader'a 1 Uyarı
+            await conn.execute(f'UPDATE users SET {token_col} = {token_col} + $2 WHERE user_id = $1', reporter_id, cost)
+            await conn.execute('UPDATE users SET warnings = warnings + 1 WHERE user_id = $1', uploader_id)
+            
+            warns = await conn.fetchval('SELECT warnings FROM users WHERE user_id = $1', uploader_id)
+            if warns >= 3:
+                await conn.execute('UPDATE users SET is_banned = TRUE WHERE user_id = $1', uploader_id)
+                try: await call.bot.send_message(uploader_id, "🚨 <b>HESABINIZ YASAKLANDI!</b>\n3 uyarı sınırına ulaştığınız için sistemden uzaklaştırıldınız.", parse_mode="HTML")
+                except: pass
+                
+    try:
+        from keyboards.inline import get_admin_delete_menu
+        await call.bot.edit_message_caption(
+            chat_id=config.CONTENT_GROUP_ID,
+            message_id=message_id,
+            caption=f"Kategori: {new_cat}\nGönderen ID: <code>{uploader_id}</code>",
+            parse_mode="HTML",
+            reply_markup=get_admin_delete_menu()
+        )
+    except: pass
+    
+    try: await call.bot.send_message(uploader_id, f"⚠️ <b>UYARI!</b>\nYüklediğiniz içerik yanlış kategorideydi. Doğru kategori (<b>{new_cat}</b>) olarak değiştirildi ve sicilinize 1 uyarı işlendi.", parse_mode="HTML")
+    except: pass
+    
+    try: await call.bot.send_message(reporter_id, f"✅ <b>Şikayetiniz Sonuçlandı:</b>\nYaptığınız 'Alakasız Kategori' şikayeti haklı bulundu! İlgili içerik <b>{new_cat}</b> kategorisine taşındı ve jetonunuz iade edildi.", parse_mode="HTML")
+    except: pass
+    
+    await call.message.edit_caption(caption=f"{caption}\n\n✅ <b>SONUÇ:</b> Şikayet onaylandı, kategori <b>{new_cat}</b> yapıldı. Yükleyene uyarı, şikayetçiye jeton iade.", parse_mode="HTML")
+
+# --- ADMİN: HAVUZDAN VE DB'DEN SİLME ---
+@router.callback_query(F.data == "admin_delete_media")
+async def admin_delete_media(call: CallbackQuery, db: Pool):
+    message_id = call.message.message_id
+    
+    async with db.acquire() as conn:
+        await conn.execute('DELETE FROM media_hashes WHERE message_id = $1', message_id)
+        
+    try:
+        await call.message.delete()
+    except:
+        pass 
+    
+    await call.answer("✅ Medya veritabanından ve havuzdan tamamen silindi!", show_alert=True)
