@@ -457,14 +457,37 @@ async def _process_media_upload(message: Message, state: FSMContext, db: Pool):
             
 
     # 2. Medyayı havuza doğrudan yükle (Tüm içerikler anında onaylanır)
+    from aiogram.exceptions import TelegramRetryAfter
+    import asyncio
+    
     try:
-        await asyncio.sleep(1.5) # Yüksek FloodControl riski taşıdığı için süreyi uzattık (Telegram limitlerine takılmamak için)
+        await asyncio.sleep(0.1) # Hızlı yükleme için süreyi düşürdük
         
         # Fetch topic thread_id
         async with db.acquire() as conn:
             thread_id = await conn.fetchval('SELECT thread_id FROM category_topics WHERE category = $1', category)
             
         # We must use send_photo if it was originally a document to prevent sending it as a document.
+        if is_document:
+            sent_msg = await message.bot.send_photo(
+                chat_id=config.CONTENT_GROUP_ID,
+                message_thread_id=thread_id,
+                photo=file_id,
+                caption=f"Kategori: {category}\nGönderen ID: <code>{user_id}</code>",
+                parse_mode="HTML",
+                reply_markup=get_admin_delete_menu()
+            )
+        else:
+            sent_msg = await message.copy_to(
+                chat_id=config.CONTENT_GROUP_ID,
+                message_thread_id=thread_id,
+                caption=f"Kategori: {category}\nGönderen ID: <code>{user_id}</code>",
+                parse_mode="HTML",
+                reply_markup=get_admin_delete_menu()
+            )
+    except TelegramRetryAfter as e:
+        print(f"Telegram Limitine Takıldı! {e.retry_after} saniye bekleniyor...")
+        await asyncio.sleep(e.retry_after + 1)
         if is_document:
             sent_msg = await message.bot.send_photo(
                 chat_id=config.CONTENT_GROUP_ID,
