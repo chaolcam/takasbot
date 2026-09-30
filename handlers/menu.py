@@ -881,6 +881,17 @@ async def admin_delete_media(call: CallbackQuery, db: Pool):
     message_id = call.message.message_id
     
     async with db.acquire() as conn:
+        media = await conn.fetchrow('SELECT uploader_id, media_type, main_category FROM media_hashes WHERE message_id = $1', message_id)
+        if media:
+            uploader_id = media['uploader_id']
+            media_type = media['media_type'] or "photo"
+            main_cat = media['main_category'] or "nsfw"
+            
+            token_col = f"{main_cat}_{media_type}_tokens"
+            
+            # Arka planda jetonu kes
+            await conn.execute(f'UPDATE users SET {token_col} = COALESCE({token_col}, 0) - 1 WHERE user_id = $1', uploader_id)
+            
         await conn.execute('DELETE FROM media_hashes WHERE message_id = $1', message_id)
         
     try:
@@ -888,4 +899,4 @@ async def admin_delete_media(call: CallbackQuery, db: Pool):
     except:
         pass 
     
-    await call.answer("✅ Medya veritabanından ve havuzdan tamamen silindi!", show_alert=True)
+    await call.answer("✅ Medya silindi ve arka planda yükleyenden 1 jeton kesildi!", show_alert=True)
