@@ -157,7 +157,33 @@ async def admin_reply_to_ticket(message: Message, db: Pool):
                     from_chat_id=config.SUPPORT_GROUP_ID,
                     message_id=message.message_id
                 )
-                await message.bot.send_message(ticket['user_id'], "<i>Yetkili bir mesaj gönderdi. Cevap vermek için /destek kullanabilir veya menüden iletişime geçebilirsiniz.</i>", parse_mode="HTML")
+                await message.bot.send_message(ticket['user_id'], "<i>Yetkili bir mesaj gönderdi. Cevap vermek için doğrudan bu mesaja yanıt olarak yazabilirsiniz.</i>", parse_mode="HTML")
             except Exception as e:
                 print(f"Admin reply error: {e}")
                 await message.answer(f"⚠️ Kullanıcıya mesaj iletilemedi. Belki botu engellemiştir. Hata: {e}")
+
+@router.message(F.chat.type == "private")
+async def handle_user_reply_to_ticket(message: Message, db: Pool):
+    user_id = message.from_user.id
+    async with db.acquire() as conn:
+        existing = await conn.fetchrow('SELECT thread_id FROM tickets WHERE user_id = $1', user_id)
+        if existing:
+            thread_id = existing['thread_id']
+            try:
+                if message.text:
+                    await message.bot.send_message(
+                        chat_id=config.SUPPORT_GROUP_ID,
+                        message_thread_id=thread_id,
+                        text=f"👤 <b>Kullanıcı Yanıtı:</b>\n{message.text}",
+                        parse_mode="HTML"
+                    )
+                else:
+                    await message.bot.copy_message(
+                        chat_id=config.SUPPORT_GROUP_ID,
+                        from_chat_id=message.chat.id,
+                        message_id=message.message_id,
+                        message_thread_id=thread_id
+                    )
+                await message.answer("✅ Yanıtınız destek ekibine iletildi.")
+            except Exception as e:
+                print(f"Ticket reply error: {e}")
