@@ -235,11 +235,4 @@ def get_mod_confirm_menu(action: str, message_id: int, uploader_id: int, reporte
         builder.adjust(1)
     return builder.as_markup()
 
-def get_report_reasons_menu(message_id: int):
-    builder = InlineKeyboardBuilder()
-    builder.add(InlineKeyboardButton(text="Kategori ile Alakasız", callback_data=f"rep_reason_{message_id}_alakasiz"))
-    builder.add(InlineKeyboardButton(text="Uygunsuz İçerik", callback_data=f"rep_reason_{message_id}_uygunsuz"))
-    builder.add(InlineKeyboardButton(text="Spam / Kalitesiz", callback_data=f"rep_reason_{message_id}_spam"))
-    builder.add(InlineKeyboardButton(text="🔙 İptal", callback_data=f"rep_reason_{message_id}_iptal"))
-    builder.adjust(1)
-    return builder.as_markup()
+
