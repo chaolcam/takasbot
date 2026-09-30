@@ -4,8 +4,6 @@ from aiogram.exceptions import TelegramBadRequest
 from aiogram.fsm.context import FSMContext
 from asyncpg import Pool
 import config
-import imagehash
-from PIL import Image
 import io
 
 from keyboards.inline import get_main_menu, get_sub_categories_menu, get_cancel_menu, get_report_menu, get_admin_delete_menu, get_log_actions_menu, get_download_success_menu, get_finish_upload_menu
@@ -457,33 +455,7 @@ async def _process_media_upload(message: Message, state: FSMContext, db: Pool):
             await update_state(media_type, is_dup=True)
             return
             
-    # 2. DERİN KOPYA KONTROLÜ (Görsel Algısal Hash - pHash)
-    if media_type == "photo":
-        if not group_id:
-            await message.bot.send_chat_action(chat_id=message.chat.id, action="upload_photo")
-        try:
-            if is_document:
-                # We already downloaded it above! But the temp message is deleted.
-                # Actually, `downloaded` is out of scope. We will just re-download the NEW file_id.
-                pass
-            
-            file = await message.bot.get_file(file_id)
-            downloaded = await message.bot.download_file(file.file_path)
-            img = Image.open(downloaded)
-            phash = imagehash.phash(img)
-            phash_str = str(phash)
-            
-            async with db.acquire() as conn:
-                records = await conn.fetch('SELECT phash FROM media_hashes WHERE phash IS NOT NULL')
-                for record in records:
-                    existing_hash = imagehash.hex_to_hash(record['phash'])
-                    if phash - existing_hash < 5:
-                        await update_state(media_type, is_dup=True)
-                        return
-        except Exception as e:
-            print(f"Hash Hesaplama Hatası: {e}")
 
-    
     # 2. Medyayı havuza doğrudan yükle (Tüm içerikler anında onaylanır)
     try:
         await asyncio.sleep(1.5) # Yüksek FloodControl riski taşıdığı için süreyi uzattık (Telegram limitlerine takılmamak için)
