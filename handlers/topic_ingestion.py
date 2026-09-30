@@ -48,24 +48,7 @@ async def _process_topic_upload(message: Message, db: Pool):
             await message.delete()
             return
             
-    # 2. pHash Duplicate Check
-    if media_type == "photo":
-        try:
-            file = await message.bot.get_file(file_id)
-            downloaded = await message.bot.download_file(file.file_path)
-            img = Image.open(downloaded)
-            phash = imagehash.phash(img)
-            phash_str = str(phash)
-            
-            async with db.acquire() as conn:
-                records = await conn.fetch('SELECT phash FROM media_hashes WHERE phash IS NOT NULL')
-                for record in records:
-                    existing_hash = imagehash.hex_to_hash(record['phash'])
-                    if phash - existing_hash < 5:
-                        await message.delete()
-                        return
-        except Exception as e:
-            print(f"Topic Hash Hatasi: {e}")
+
             
     # 3. Add to pool automatically
     async with db.acquire() as conn:
