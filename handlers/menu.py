@@ -96,7 +96,7 @@ async def start_download(call: CallbackQuery, state: FSMContext, db: Pool):
     counts = {}
     async with db.acquire() as conn:
         user = await conn.fetchrow('SELECT is_banned, warnings, nsfw_photo_tokens, nsfw_video_tokens FROM users WHERE user_id = $1', call.from_user.id)
-        if user and (user['is_banned'] or user['warnings'] >= 3):
+        if call.from_user.id != config.ADMIN_ID and user and (user['is_banned'] or user['warnings'] >= 3):
             await call.answer("❌ Hesabınız kural ihlali nedeniyle yasaklanmıştır!", show_alert=True)
             return
             
@@ -421,7 +421,7 @@ async def _process_media_upload(message: Message, state: FSMContext, db: Pool):
 
     async with db.acquire() as conn:
         user_row = await conn.fetchrow('SELECT is_banned, warnings, trust_score, uploads_today, last_upload_date, vip_until, is_mod FROM users WHERE user_id = $1', user_id)
-        if user_row and (user_row['is_banned'] or user_row['warnings'] >= 3):
+        if user_id != config.ADMIN_ID and user_row and (user_row['is_banned'] or user_row['warnings'] >= 3):
             if not group_id:
                 await message.answer("❌ Hesabınız çok fazla kural ihlali (3/3 Uyarı) nedeniyle kalıcı olarak yasaklanmıştır!")
             await state.clear()

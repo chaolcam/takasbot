@@ -36,6 +36,14 @@ class ForceSubMiddleware(BaseMiddleware):
         if isinstance(event, Message) and event.text and event.text.startswith("/start"):
             skip_auto_insert = True
             
+        # Kurucu (Owner) için tüm yasakları ve kontrolleri atla
+        if user_id == config.ADMIN_ID:
+            db = data.get("db")
+            if db and not skip_auto_insert:
+                async with db.acquire() as conn:
+                    await conn.execute('INSERT INTO users (user_id) VALUES ($1) ON CONFLICT (user_id) DO NOTHING', user_id)
+            return await handler(event, data)
+            
         db = data.get("db")
         if db:
             async with db.acquire() as conn:
@@ -73,10 +81,6 @@ class ForceSubMiddleware(BaseMiddleware):
                             await event.answer("Hesabınız yasaklı! İtiraz için /destek kullanın.", show_alert=True)
                         return
                         
-        # Admini zorlama
-        if user_id == config.ADMIN_ID:
-            return await handler(event, data)
-            
         try:
             not_joined = False
             for ch in CHANNELS:
