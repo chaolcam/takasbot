@@ -296,3 +296,72 @@ async def cmd_unwarn(message: Message, db: Pool):
         await conn.execute('UPDATE users SET warnings = GREATEST(0, warnings - 1) WHERE user_id = $1', target_id)
         warns = await conn.fetchval('SELECT warnings FROM users WHERE user_id = $1', target_id)
     await message.answer(f"✅ {target_id} ID'li kullanıcının 1 uyarısı silindi. Mevcut Uyarı: {warns}/3")
+
+@router.message(Command("listele"))
+async def cmd_listele(message: Message, db: Pool):
+    if not await is_mod_or_owner(message, db): return
+    
+    async with db.acquire() as conn:
+        rows = await conn.fetch('''
+            SELECT u.user_id, u.first_name, u.username, 
+                   (COALESCE(u.nsfw_photo_tokens, 0) + COALESCE(u.nsfw_video_tokens, 0)) as total_tokens,
+                   COALESCE(u.referral_count, 0) as refs,
+                   (SELECT COUNT(*) FROM media_hashes m WHERE m.uploader_id = u.user_id) as total_uploads
+            FROM users u
+            ORDER BY total_tokens DESC
+            LIMIT 15
+        ''')
+        
+    if not rows:
+        return await message.answer("Hiç kullanıcı bulunamadı.")
+        
+    text = "🏆 <b>En Zengin Kullanıcılar Top 15</b>\n\n"
+    for i, r in enumerate(rows, 1):
+        name = r['first_name'] or "İsimsiz"
+        uname = f"(@{r['username']})" if r['username'] else ""
+        text += f"{i}. <b>{name}</b> {uname}\n"
+        text += f"   └ ID: <code>{r['user_id']}</code> | Jeton: {r['total_tokens']} | Yükleme: {r['total_uploads']} | Davet: {r['refs']}\n"
+        
+    await message.answer(text, parse_mode="HTML")
+
+@router.message(Command("incele"))
+async def cmd_incele(message: Message, db: Pool):
+    if not await is_mod_or_owner(message, db): return
+    args = message.text.split()
+    target_id = extract_target_id(message, args)
+    
+    if not target_id:
+        return await message.answer("Kullanım: /incele [Kullanıcı_ID] veya mesaja yanıt verin.")
+        
+    async with db.acquire() as conn:
+        user = await conn.fetchrow('SELECT * FROM users WHERE user_id = $1', target_id)
+        if not user:
+            return await message.answer("❌ Bu ID'ye sahip bir kullanıcı veritabanında bulunamadı.")
+            
+        uploads = await conn.fetchval('SELECT COUNT(*) FROM media_hashes WHERE uploader_id = $1', target_id)
+        
+    banned = "Evet ❌" if user['is_banned'] else "Hayır ✅"
+    mod = "Evet 👮‍♂️" if user['is_mod'] else "Hayır"
+    
+    from datetime import datetime
+    now = datetime.now()
+    vip_status = "Yok"
+    if user['vip_until'] and user['vip_until'] > now:
+        vip_status = f"Var (Bitiş: {user['vip_until'].strftime('%d.%m.%Y %H:%M')})"
+        
+    text = (
+        f"👤 <b>Kullanıcı İncelemesi</b>\n\n"
+        f"<b>ID:</b> <code>{user['user_id']}</code>\n"
+        f"<b>Adı:</b> {user['first_name']}\n"
+        f"<b>Kullanıcı Adı:</b> @{user['username'] if user['username'] else 'Yok'}\n\n"
+        f"<b>Banlı mı?:</b> {banned}\n"
+        f"<b>Yetkili mi?:</b> {mod}\n"
+        f"<b>Uyarı Sayısı:</b> {user['warnings']}/3\n"
+        f"<b>VIP Durumu:</b> {vip_status}\n\n"
+        f"<b>Jetonları:</b> {user['nsfw_photo_tokens']} Foto, {user['nsfw_video_tokens']} Video\n"
+        f"<b>Davet Ettiği Kişi:</b> {user['referral_count']}\n"
+        f"<b>Toplam İçerik Yüklemesi:</b> {uploads}\n"
+        f"<b>Güven Skoru:</b> {user['trust_score'] if user['trust_score'] is not None else 0}\n"
+    )
+    
+    await message.answer(text, parse_mode="HTML")
