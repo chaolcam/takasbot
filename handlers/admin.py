@@ -365,3 +365,41 @@ async def cmd_incele(message: Message, db: Pool):
     )
     
     await message.answer(text, parse_mode="HTML")
+
+@router.message(Command("duyuru"))
+async def cmd_duyuru(message: Message, db: Pool):
+    if not await is_mod_or_owner(message, db): return
+    
+    args = message.html_text.split(maxsplit=1)
+    if len(args) < 2:
+        return await message.answer("Kullanım: /duyuru [Mesajınız]\nHTML etiketleri kullanabilirsiniz.")
+        
+    announcement_text = args[1]
+    status_msg = await message.answer("📢 Duyuru gönderimi başlatıldı. Lütfen bitene kadar bekleyin...")
+    
+    async with db.acquire() as conn:
+        users = await conn.fetch('SELECT user_id FROM users')
+        
+    import asyncio
+    from aiogram.exceptions import TelegramRetryAfter
+    
+    success = 0
+    failed = 0
+    
+    for u in users:
+        try:
+            await message.bot.send_message(u['user_id'], announcement_text, parse_mode="HTML")
+            success += 1
+        except TelegramRetryAfter as e:
+            await asyncio.sleep(e.retry_after)
+            try:
+                await message.bot.send_message(u['user_id'], announcement_text, parse_mode="HTML")
+                success += 1
+            except:
+                failed += 1
+        except Exception:
+            failed += 1
+            
+        await asyncio.sleep(0.05)
+        
+    await status_msg.edit_text(f"✅ <b>Duyuru Tamamlandı!</b>\n\nBaşarılı: {success}\nBaşarısız (Botu engelleyenler): {failed}", parse_mode="HTML")
