@@ -176,6 +176,7 @@ def get_admin_report_menu(report_id: int, report_type: str):
     builder = InlineKeyboardBuilder()
     builder.row(InlineKeyboardButton(text="✅ Doğru (Şikayeti Onayla)", callback_data=f"admrep_ok_{report_id}_{report_type}"))
     builder.row(InlineKeyboardButton(text="❌ Yanlış (Asılsız Şikayet)", callback_data=f"admrep_no_{report_id}_{report_type}"))
+    builder.row(InlineKeyboardButton(text="🗑️ Havuzdan (DB'den) Sil", callback_data=f"admrep_del_{report_id}_{report_type}"))
     return builder.as_markup()
 
 def get_admin_report_category_menu(report_id: int):

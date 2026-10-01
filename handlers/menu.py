@@ -759,6 +759,19 @@ async def mod_process_report(call: CallbackQuery, db: Pool):
         token_col = f"{media['main_category']}_photo_tokens" if media and media['media_type'] == "photo" else f"{media['main_category']}_video_tokens" if media else "nsfw_photo_tokens"
         cost = 1 if media and media['media_type'] == "photo" else 2 if media else 1
             
+        if action == "del":
+            await conn.execute(f'UPDATE users SET {token_col} = {token_col} + $2 WHERE user_id = $1', reporter_id, cost)
+            await conn.execute(f'UPDATE users SET {token_col} = COALESCE({token_col}, 0) - 1 WHERE user_id = $1', uploader_id)
+            await conn.execute('DELETE FROM media_hashes WHERE message_id = $1', message_id)
+            try: await call.bot.delete_message(chat_id=config.CONTENT_GROUP_ID, message_id=message_id)
+            except: pass
+            
+            try: await call.bot.send_message(reporter_id, f"✅ <b>Şikayetiniz Sonuçlandı:</b>\nŞikayet ettiğiniz içerik genel kurallara aykırı (çöp/spam) bulunduğu için sistemden tamamen silindi ve harcadığınız jeton iade edildi.", parse_mode="HTML")
+            except: pass
+            
+            await call.message.edit_caption(caption=f"{caption}\n\n✅ <b>SONUÇ:</b> İçerik havuzdan tamamen silindi. Yükleyenden gizlice jeton kesildi, şikayetçiye jetonu iade edildi.", parse_mode="HTML")
+            return
+            
         if reason_code == "pedo":
             if action == "ok":
                 # Uploader SÜRESİZ BAN, Reporter Jeton İade
