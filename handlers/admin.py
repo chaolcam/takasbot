@@ -229,10 +229,19 @@ async def cmd_ban(message: Message, db: Pool):
     args = message.text.split()
     target_id = extract_target_id(message, args)
     if not target_id:
-        return await message.answer("Kullanım: /ban [Kullanıcı_ID] veya mesaja yanıt verin.")
+        return await message.answer("Kullanım: /ban [Kullanıcı_ID] [Sebep] veya mesaja yanıt verin.")
+        
+    reason = " ".join(args[2:]) if len(args) > 2 else "Belirtilmedi"
+    
     async with db.acquire() as conn:
         await conn.execute('UPDATE users SET is_banned = TRUE WHERE user_id = $1', target_id)
-    await message.answer(f"✅ {target_id} ID'li kullanıcı SÜRESİZ BANLANDI.")
+        
+    try:
+        await message.bot.send_message(target_id, f"❌ <b>Hesabınız Yasaklandı!</b>\n\n<b>Sebep:</b> {reason}\n\nİtiraz etmek için /destek komutunu kullanabilirsiniz.", parse_mode="HTML")
+    except:
+        pass
+        
+    await message.answer(f"✅ {target_id} ID'li kullanıcı SÜRESİZ BANLANDI.\nSebep: {reason}")
 
 @router.message(Command("unban"))
 async def cmd_unban(message: Message, db: Pool):
@@ -243,6 +252,12 @@ async def cmd_unban(message: Message, db: Pool):
         return await message.answer("Kullanım: /unban [Kullanıcı_ID] veya mesaja yanıt verin.")
     async with db.acquire() as conn:
         await conn.execute('UPDATE users SET is_banned = FALSE, warnings = 0 WHERE user_id = $1', target_id)
+        
+    try:
+        await message.bot.send_message(target_id, "✅ <b>Hesabınızın yasağı kaldırıldı.</b> Botu tekrar kullanabilirsiniz.", parse_mode="HTML")
+    except:
+        pass
+        
     await message.answer(f"✅ {target_id} ID'li kullanıcının yasağı kaldırıldı ve uyarıları sıfırlandı.")
 
 @router.message(Command("warn"))
@@ -251,14 +266,23 @@ async def cmd_warn(message: Message, db: Pool):
     args = message.text.split()
     target_id = extract_target_id(message, args)
     if not target_id:
-        return await message.answer("Kullanım: /warn [Kullanıcı_ID] veya mesaja yanıt verin.")
+        return await message.answer("Kullanım: /warn [Kullanıcı_ID] [Sebep] veya mesaja yanıt verin.")
+        
+    reason = " ".join(args[2:]) if len(args) > 2 else "Belirtilmedi"
+    
     async with db.acquire() as conn:
         await conn.execute('UPDATE users SET warnings = warnings + 1 WHERE user_id = $1', target_id)
         warns = await conn.fetchval('SELECT warnings FROM users WHERE user_id = $1', target_id)
         if warns >= 3:
             await conn.execute('UPDATE users SET is_banned = TRUE WHERE user_id = $1', target_id)
+            try:
+                await message.bot.send_message(target_id, f"❌ <b>Hesabınız Yasaklandı!</b>\n\n<b>Uyarı Sebebi:</b> {reason}\n\nToplam 3/3 uyarıya ulaştığınız için hesabınız kalıcı olarak yasaklanmıştır. İtiraz için /destek kullanabilirsiniz.", parse_mode="HTML")
+            except: pass
             await message.answer(f"⚠️ {target_id} ID'li kullanıcıya 1 uyarı eklendi. Toplam Uyarı: {warns}/3\n🚨 Kullanıcı 3 uyarı sınırını geçtiği için OTOMATİK BANLANDI!")
         else:
+            try:
+                await message.bot.send_message(target_id, f"⚠️ <b>Uyarı Aldınız! ({warns}/3)</b>\n\n<b>Sebep:</b> {reason}\n\nLütfen kurallara uyun. 3 uyarıya ulaştığınızda kalıcı olarak yasaklanacaksınız.", parse_mode="HTML")
+            except: pass
             await message.answer(f"⚠️ {target_id} ID'li kullanıcıya 1 uyarı eklendi. Toplam Uyarı: {warns}/3")
 
 @router.message(Command("unwarn"))

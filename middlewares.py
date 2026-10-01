@@ -37,14 +37,42 @@ class ForceSubMiddleware(BaseMiddleware):
             skip_auto_insert = True
             
         db = data.get("db")
-        if db and not skip_auto_insert:
+        if db:
             async with db.acquire() as conn:
-                await conn.execute('''
-                    INSERT INTO users (user_id) 
-                    VALUES ($1) 
-                    ON CONFLICT (user_id) DO NOTHING
-                ''', user_id)
-            
+                if not skip_auto_insert:
+                    await conn.execute('''
+                        INSERT INTO users (user_id) 
+                        VALUES ($1) 
+                        ON CONFLICT (user_id) DO NOTHING
+                    ''', user_id)
+                    
+                is_banned = await conn.fetchval('SELECT is_banned FROM users WHERE user_id = $1', user_id)
+                if is_banned:
+                    allow = False
+                    if isinstance(event, Message):
+                        if event.text and event.text.startswith("/destek"):
+                            allow = True
+                        else:
+                            has_ticket = await conn.fetchval('SELECT thread_id FROM tickets WHERE user_id = $1', user_id)
+                            if has_ticket:
+                                allow = True
+                            else:
+                                state = data.get("state")
+                                if state:
+                                    current_state = await state.get_state()
+                                    if current_state == "SupportState:waiting_for_message":
+                                        allow = True
+                    elif isinstance(event, CallbackQuery):
+                        if event.data.startswith("menu_support") or event.data.startswith("support_") or event.data == "cancel_main":
+                            allow = True
+                            
+                    if not allow:
+                        if isinstance(event, Message):
+                            await event.answer("❌ <b>Hesabınız yasaklanmıştır!</b>\n\nSadece /destek komutunu kullanarak itirazda bulunabilir veya yöneticilerle iletişime geçebilirsiniz.", parse_mode="HTML")
+                        elif isinstance(event, CallbackQuery):
+                            await event.answer("Hesabınız yasaklı! İtiraz için /destek kullanın.", show_alert=True)
+                        return
+                        
         # Admini zorlama
         if user_id == config.ADMIN_ID:
             return await handler(event, data)
