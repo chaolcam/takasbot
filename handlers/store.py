@@ -113,4 +113,22 @@ async def on_successful_payment(message: Message, db: Pool):
                 new_vip = now + timedelta(days=days)
                 await conn.execute('UPDATE users SET vip_until = $1, vip_started_at = $4, total_stars_spent = total_stars_spent + $3 WHERE user_id = $2', new_vip, user_id, message.successful_payment.total_amount, now)
             
+            
             await message.answer(f"👑 <b>Ödemeniz başarıyla alındı!</b>\n{days} günlük VIP üyeliğiniz aktif edildi. VIP İçerik Al menüsünü hemen kullanmaya başlayabilirsiniz!", parse_mode="HTML")
+            
+    # Admin notification
+    stars = message.successful_payment.total_amount
+    product = "Bilinmeyen Ürün"
+    if payload.startswith("token_"):
+        parts = payload.split("_")
+        product = f"{parts[3]} {parts[1].capitalize()} {('Fotoğraf' if parts[2]=='photo' else 'Video')} Jetonu"
+    elif payload.startswith("vip_"):
+        product = f"{payload.split('_')[1]} Günlük VIP"
+        
+    user_info = f"@{message.from_user.username}" if message.from_user.username else message.from_user.first_name
+    admin_msg = f"💰 <b>YENİ SATIN ALIM!</b>\n\n👤 <b>Kullanıcı:</b> {user_info} (<code>{user_id}</code>)\n📦 <b>Satın Alınan:</b> {product}\n⭐️ <b>Ödenen:</b> {stars} Yıldız"
+    try:
+        import config
+        await message.bot.send_message(config.ADMIN_ID, admin_msg, parse_mode="HTML")
+    except Exception as e:
+        print("Admin bildirim hatası:", e)

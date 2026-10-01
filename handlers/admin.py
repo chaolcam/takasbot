@@ -301,28 +301,69 @@ async def cmd_unwarn(message: Message, db: Pool):
 async def cmd_listele(message: Message, db: Pool):
     if not await is_mod_or_owner(message, db): return
     
+    status_msg = await message.answer("🔄 Veriler toplanıyor, lütfen bekleyin...")
+    
     async with db.acquire() as conn:
-        rows = await conn.fetch('''
+        top_tokens = await conn.fetch('''
             SELECT u.user_id, u.first_name, u.username, 
                    (COALESCE(u.nsfw_photo_tokens, 0) + COALESCE(u.nsfw_video_tokens, 0)) as total_tokens,
                    COALESCE(u.referral_count, 0) as refs,
                    (SELECT COUNT(*) FROM media_hashes m WHERE m.uploader_id = u.user_id) as total_uploads
             FROM users u
             ORDER BY total_tokens DESC
-            LIMIT 15
+            LIMIT 10
         ''')
         
-    if not rows:
-        return await message.answer("Hiç kullanıcı bulunamadı.")
+        top_stars = await conn.fetch('''
+            SELECT user_id, first_name, username, COALESCE(total_stars_spent, 0) as stars
+            FROM users
+            WHERE COALESCE(total_stars_spent, 0) > 0
+            ORDER BY total_stars_spent DESC
+            LIMIT 10
+        ''')
         
-    text = "🏆 <b>En Zengin Kullanıcılar Top 15</b>\n\n"
-    for i, r in enumerate(rows, 1):
-        name = r['first_name'] or "İsimsiz"
-        uname = f"(@{r['username']})" if r['username'] else ""
-        text += f"{i}. <b>{name}</b> {uname}\n"
-        text += f"   └ ID: <code>{r['user_id']}</code> | Jeton: {r['total_tokens']} | Yükleme: {r['total_uploads']} | Davet: {r['refs']}\n"
+        vips = await conn.fetch('''
+            SELECT user_id, first_name, username, vip_until, COALESCE(referral_count, 0) as refs
+            FROM users
+            WHERE vip_until > NOW()
+            ORDER BY vip_until DESC
+        ''')
         
-    await message.answer(text, parse_mode="HTML")
+    text = "📊 <b>DETAYLI SİSTEM İSTATİSTİKLERİ</b> 📊\n\n"
+    
+    text += "💰 <b>EN ÇOK JETONU OLANLAR (TOP 10)</b>\n"
+    if top_tokens:
+        for i, r in enumerate(top_tokens, 1):
+            name = r['first_name'] or "İsimsiz"
+            username = f" (@{r['username']})" if r['username'] else ""
+            text += f"{i}. {name}{username} | <code>{r['user_id']}</code> | <b>{r['total_tokens']} Jeton</b>\n"
+    else:
+        text += "Kayıt yok.\n"
+        
+    text += "\n⭐️ <b>EN ÇOK YILDIZ HARCAYANLAR (TOP 10)</b>\n"
+    if top_stars:
+        for i, r in enumerate(top_stars, 1):
+            name = r['first_name'] or "İsimsiz"
+            username = f" (@{r['username']})" if r['username'] else ""
+            text += f"{i}. {name}{username} | <code>{r['user_id']}</code> | <b>{r['stars']} Yıldız</b>\n"
+    else:
+        text += "Kayıt yok.\n"
+        
+    text += f"\n👑 <b>AKTİF VIP ÜYELER ({len(vips)} Kişi)</b>\n"
+    if vips:
+        for i, r in enumerate(vips, 1):
+            name = r['first_name'] or "İsimsiz"
+            username = f" (@{r['username']})" if r['username'] else ""
+            vip_date = r['vip_until'].strftime('%d.%m.%Y %H:%M')
+            text += f"🔹 {name}{username} | <code>{r['user_id']}</code> | <b>{r['refs']} Ref</b> | Bitiş: {vip_date}\n"
+    else:
+        text += "Kayıt yok.\n"
+        
+    if len(text) > 4000:
+        await status_msg.edit_text(text[:4000], parse_mode="HTML")
+        await message.answer(text[4000:], parse_mode="HTML")
+    else:
+        await status_msg.edit_text(text, parse_mode="HTML")
 
 @router.message(Command("incele"))
 async def cmd_incele(message: Message, db: Pool):
