@@ -551,13 +551,18 @@ async def finish_upload(call: CallbackQuery, state: FSMContext, db: Pool):
     if count == 0:
         msg_text = f"Herhangi bir yeni içerik yüklenmedi.{dup_text}{limit_text}"
     else:
-        reward_text = []
-        if photos > 0: reward_text.append(f"<b>{photos} Fotoğraf Jetonu</b>")
-        if videos > 0: reward_text.append(f"<b>{videos} Video Jetonu</b>")
+        p_earned = data.get("session_p", 0)
+        v_earned = data.get("session_v", 0)
         
-        msg_text = (f"✅ <b>{category}</b> kategorisine {count} adet içerik başarıyla yüklendi!{dup_text}{limit_text}\n"
-                    f"Hesabına {' ve '.join(reward_text)} eklendi.")
-                    
+        reward_text = []
+        if p_earned > 0: reward_text.append(f"<b>{p_earned} Foto Jetonu</b>")
+        if v_earned > 0: reward_text.append(f"<b>{v_earned} Video Jetonu</b>")
+        
+        msg_text = f"✅ <b>{category}</b> kategorisine {count} adet içerik başarıyla yüklendi!{dup_text}{limit_text}\n"
+        if reward_text:
+            msg_text += f"Hesabına {' ve '.join(reward_text)} eklendi."
+        else:
+            msg_text += f"<i>(Kategori oranlarına göre hak ettiğiniz jetonlar hesabınıza tanımlanmıştır.)</i>"
     try:
         await call.message.edit_text(msg_text, parse_mode="HTML")
     except:
@@ -749,13 +754,13 @@ async def _process_media_upload(message: Message, state: FSMContext, db: Pool):
             WHERE user_id = $1
         ''', user_id, current_date)
         
-        # Give notification if earned
+        # Save earned tokens in session state for finish_upload summary
         if p_earned > 0 or v_earned > 0:
-            reward_text = []
-            if p_earned > 0: reward_text.append(f"<b>{p_earned} Foto Jetonu</b>")
-            if v_earned > 0: reward_text.append(f"<b>{v_earned} Video Jetonu</b>")
-            try: await message.answer(f"🎉 <b>{category}</b> içeriğiniz havuza eklendi ve +{' ve +'.join(reward_text)} kazandınız!", parse_mode="HTML")
-            except: pass
+            session_p = data.get("session_p", 0) + p_earned
+            session_v = data.get("session_v", 0) + v_earned
+            data["session_p"] = session_p
+            data["session_v"] = session_v
+            await state.update_data(session_p=session_p, session_v=session_v)
     
     await update_state(media_type)
 
