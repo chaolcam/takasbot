@@ -859,22 +859,15 @@ async def mod_category_change(call: CallbackQuery, db: Pool):
             token_col = f"{main_cat}_photo_tokens" if media['media_type'] == "photo" else f"{main_cat}_video_tokens"
             cost = 1 if media['media_type'] == "photo" else 2
             
-            # Reporter'a Jeton İade, Uploader'a 1 Uyarı
+            # Reporter'a Jeton İade
             await conn.execute(f'UPDATE users SET {token_col} = {token_col} + $2 WHERE user_id = $1', reporter_id, cost)
-            await conn.execute('UPDATE users SET warnings = warnings + 1 WHERE user_id = $1', uploader_id)
             
             # Send notifications
             try: await call.bot.send_message(reporter_id, f"✅ <b>Şikayetiniz Sonuçlandı:</b>\nYaptığınız 'Alakasız Kategori' şikayeti haklı bulundu. İçeriğin kategorisi <b>{new_cat}</b> olarak düzeltildi ve jetonunuz iade edildi.", parse_mode="HTML")
             except: pass
             
-            try: await call.bot.send_message(uploader_id, f"⚠️ <b>UYARI!</b>\nYüklediğiniz bir içerik yanlış kategoride olduğu için yöneticiler tarafından <b>{new_cat}</b> kategorisine taşındı ve sicilinize 1 uyarı işlendi.", parse_mode="HTML")
+            try: await call.bot.send_message(uploader_id, f"ℹ️ <b>BİLGİLENDİRME:</b>\nYüklediğiniz bir içerik yanlış kategoride olduğu için yöneticiler tarafından <b>{new_cat}</b> kategorisine taşındı. Lütfen içeriklerinizi doğru kategoriye yüklemeye dikkat edin.", parse_mode="HTML")
             except: pass
-            
-            warns = await conn.fetchval('SELECT warnings FROM users WHERE user_id = $1', uploader_id)
-            if warns >= 3:
-                await conn.execute('UPDATE users SET is_banned = TRUE WHERE user_id = $1', uploader_id)
-                try: await call.bot.send_message(uploader_id, "🚨 <b>HESABINIZ YASAKLANDI!</b>\n3 uyarı sınırına ulaştığınız için sistemden uzaklaştırıldınız.", parse_mode="HTML")
-                except: pass
                 
     try:
         from keyboards.inline import get_admin_delete_menu
