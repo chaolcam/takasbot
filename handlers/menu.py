@@ -1122,13 +1122,7 @@ async def mod_category_change(call: CallbackQuery, db: Pool):
         )
     except: pass
     
-    try: await call.bot.send_message(uploader_id, f"⚠️ <b>UYARI!</b>\nYüklediğiniz içerik yanlış kategorideydi. Doğru kategori (<b>{new_cat}</b>) olarak değiştirildi ve sicilinize 1 uyarı işlendi.", parse_mode="HTML")
-    except: pass
-    
-    try: await call.bot.send_message(reporter_id, f"✅ <b>Şikayetiniz Sonuçlandı:</b>\nYaptığınız 'Alakasız Kategori' şikayeti haklı bulundu! İlgili içerik <b>{new_cat}</b> kategorisine taşındı ve jetonunuz iade edildi.", parse_mode="HTML")
-    except: pass
-    
-    await call.message.edit_caption(caption=f"{caption}\n\n✅ <b>SONUÇ:</b> Şikayet onaylandı, kategori <b>{new_cat}</b> yapıldı. Yükleyene uyarı, şikayetçiye jeton iade.", parse_mode="HTML")
+    await call.message.edit_caption(caption=f"{caption}\n\n✅ <b>SONUÇ:</b> Şikayet onaylandı, kategori <b>{new_cat}</b> yapıldı. Yükleyici bilgilendirildi, şikayetçiye jeton iade.", parse_mode="HTML")
 
 # --- ADMİN: HAVUZDAN VE DB'DEN SİLME ---
 @router.callback_query(F.data == "admin_delete_media")
