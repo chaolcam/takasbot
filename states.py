@@ -9,6 +9,7 @@ class DownloadState(StatesGroup):
     waiting_for_main_category = State()
     waiting_for_type = State()
     waiting_for_category = State()
+    waiting_for_amount = State()
 
 class SupportState(StatesGroup):
     waiting_for_message = State()

@@ -255,85 +255,230 @@ async def select_download_type(call: CallbackQuery, state: FSMContext, db: Pool)
             if tokens is None or tokens < cost:
                 await call.answer(f"❌ Yeterli {type_tr} Jetonun yok! {type_tr} almak için en az {cost} {main_cat.upper()} jetonuna ihtiyacın var.", show_alert=True)
                 return
+                
+    await state.update_data(dl_type=dl_type)
+    await state.set_state(DownloadState.waiting_for_amount)
+    
+    from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
+    from aiogram.utils.keyboard import InlineKeyboardBuilder
+    builder = InlineKeyboardBuilder()
+    builder.add(InlineKeyboardButton(text="1", callback_data="dlamount_1"))
+    builder.add(InlineKeyboardButton(text="3", callback_data="dlamount_3"))
+    builder.add(InlineKeyboardButton(text="5", callback_data="dlamount_5"))
+    builder.add(InlineKeyboardButton(text="10", callback_data="dlamount_10"))
+    builder.adjust(4)
+    builder.row(InlineKeyboardButton(text="🔙 İptal", callback_data="menu_download"))
+    
+    try:
+        msg_text = (
+            f"📥 <b>İçerik Al</b>\n"
+            f"🪙 Mevcut Jetonun: <b>{tokens} {type_tr} Jetonu</b>\n"
+        )
+        if is_vip:
+            msg_text += f"👑 VIP Bedava Hakkın: <b>{10 - free_pulls_today} adet</b>\n"
+            
+        msg_text += (
+            f"\n📂 Kategori: <b>{category}</b>\n"
+            f"🎥 Tür: <b>{type_tr}</b>\n\n"
+            f"Lütfen kaç adet içerik çekmek istediğini seç (veya sohbete sayıyla yaz):"
+        )
+        await call.message.edit_text(
+            msg_text,
+            reply_markup=builder.as_markup(),
+            parse_mode="HTML"
+        )
+    except Exception as e:
+        pass
+    await call.answer()
+
+async def execute_bulk_download(message_or_call, user_id: int, amount: int, category: str, dl_type: str, main_cat: str, db: Pool, state: FSMContext, bot):
+    type_tr = "Fotoğraf" if dl_type == "photo" else "Video"
+    cost_per_item = 1 if dl_type == "photo" else 2
+    
+    async with db.acquire() as conn:
+        user = await conn.fetchrow(f'SELECT {main_cat}_{dl_type}_tokens, vip_until, free_pulls_today, vip_started_at, last_free_pull_day FROM users WHERE user_id = $1', user_id)
+        if not user: return
+        
+        token_col = f'{main_cat}_{dl_type}_tokens'
+        tokens = user[token_col]
+        
+        from datetime import datetime
+        now = datetime.now()
+        is_vip = False
+        current_vip_day = -1
+        vip_started = user['vip_started_at']
+        
+        if user['vip_until'] and user['vip_until'] > now:
+            is_vip = True
+            if vip_started:
+                current_vip_day = int((now - vip_started).total_seconds() / 86400)
+                
+        last_free_pull = user['last_free_pull_day']
+        free_pulls_today = user['free_pulls_today'] if last_free_pull == current_vip_day else 0
+        
+        available_free = 0
+        if is_vip:
+            available_free = max(0, 10 - free_pulls_today)
+            
+        # Calculate how many we can afford
+        affordable_amount = 0
+        cost_free_items = 0
+        cost_token_items = 0
+        
+        # Greedy logic: Use free pulls first, then tokens
+        for i in range(amount):
+            if available_free >= cost_per_item:
+                available_free -= cost_per_item
+                cost_free_items += 1
+                affordable_amount += 1
+            else:
+                if tokens >= (cost_token_items + 1) * cost_per_item:
+                    cost_token_items += 1
+                    affordable_amount += 1
+                else:
+                    break
+                    
+        if affordable_amount == 0:
+            msg = f"❌ Yeterli {type_tr} Jetonun yok! 1 {type_tr} almak için en az {cost_per_item} {main_cat.upper()} jetonuna ihtiyacın var."
+            if isinstance(message_or_call, CallbackQuery):
+                await message_or_call.answer(msg, show_alert=True)
+            else:
+                await message_or_call.answer(msg)
+            return
+            
+        # Inform if capped
+        if affordable_amount < amount:
+            msg = f"⚠️ Jetonun/Hakkın sadece {affordable_amount} adet almaya yetti. {affordable_amount} adet gönderiliyor..."
+            if isinstance(message_or_call, CallbackQuery):
+                await message_or_call.answer(msg)
+            else:
+                await message_or_call.answer(msg)
         
         # Get media
-        media = await conn.fetchrow('''
+        medias = await conn.fetch(f'''
             SELECT id, message_id FROM media_hashes 
             WHERE category = $1 AND media_type = $2 AND main_category = $4
             AND uploader_id != $3
             AND message_id NOT IN (SELECT message_id FROM user_seen_media WHERE user_id = $3)
-            ORDER BY RANDOM() LIMIT 1
-        ''', category, dl_type, call.from_user.id, main_cat)
+            ORDER BY RANDOM() LIMIT $5
+        ''', category, dl_type, user_id, main_cat, affordable_amount)
         
-        if not media:
-            await call.answer(f"Maalesef {category} havuzunda şu an senin için uygun (daha önce görmediğin) yeni bir {type_tr.lower()} yok!", show_alert=True)
+        if not medias:
+            msg = f"Maalesef {category} havuzunda şu an senin için uygun (daha önce görmediğin) yeni bir {type_tr.lower()} yok!"
+            if isinstance(message_or_call, CallbackQuery):
+                await message_or_call.answer(msg, show_alert=True)
+            else:
+                await message_or_call.answer(msg)
             return
             
-        # Parayı kes
-        if used_free_pull:
+        actual_fetched = len(medias)
+        if actual_fetched < affordable_amount:
+            msg = f"⚠️ Havuzda sadece {actual_fetched} adet yeni içerik bulundu."
+            if isinstance(message_or_call, CallbackQuery):
+                await message_or_call.answer(msg)
+            else:
+                await message_or_call.answer(msg)
+                
+        # Re-calculate exact costs based on actual_fetched
+        final_free_items = 0
+        final_token_items = 0
+        temp_free = max(0, 10 - free_pulls_today) if is_vip else 0
+        
+        for i in range(actual_fetched):
+            if temp_free >= cost_per_item:
+                temp_free -= cost_per_item
+                final_free_items += 1
+            else:
+                final_token_items += 1
+                
+        total_free_cost = final_free_items * cost_per_item
+        total_token_cost = final_token_items * cost_per_item
+        
+        # Deduct
+        if total_free_cost > 0:
             await conn.execute('''
                 UPDATE users 
                 SET free_pulls_today = CASE WHEN last_free_pull_day = $2 THEN free_pulls_today + $3 ELSE $3 END,
                     last_free_pull_day = $2
                 WHERE user_id = $1
-            ''', call.from_user.id, current_vip_day, cost)
-        else:
-            await conn.execute(f'UPDATE users SET {token_col} = {token_col} - $2 WHERE user_id = $1', call.from_user.id, cost)
+            ''', user_id, current_vip_day, total_free_cost)
             
-    # Media gönder
-    try:
-        await call.bot.copy_message(
-            chat_id=call.from_user.id,
-            from_chat_id=config.CONTENT_GROUP_ID,
-            message_id=media['message_id'],
-            caption="\u200b",
-            reply_markup=get_report_menu(media['message_id'])
-        )
-    except Exception as e:
-        logger.error(f"Download copy_message error: {e}")
-        await call.answer("İçerik getirilirken hata oluştu. Lütfen tekrar dene.", show_alert=True)
-        async with db.acquire() as conn:
-            if used_free_pull:
-                await conn.execute('UPDATE users SET free_pulls_today = free_pulls_today - $2 WHERE user_id = $1', call.from_user.id, cost)
-            else:
-                await conn.execute(f'UPDATE users SET {token_col} = {token_col} + $2 WHERE user_id = $1', call.from_user.id, cost)
-        return
-
-    # Aşağıdaki işlemler hata verse de jeton iade edilmez, içerik ulaştı
-    try:
-        counts = {}
-        async with db.acquire() as conn:
-            await conn.execute('INSERT INTO user_seen_media (user_id, message_id) VALUES ($1, $2) ON CONFLICT DO NOTHING', call.from_user.id, media['message_id'])
+        if total_token_cost > 0:
+            await conn.execute(f'UPDATE users SET {token_col} = {token_col} - $2 WHERE user_id = $1', user_id, total_token_cost)
             
-            rows = await conn.fetch('''
-                SELECT category, COUNT(*) FROM media_hashes 
-                WHERE media_type = $1 AND main_category = $3
-                AND uploader_id != $2
-                AND message_id NOT IN (SELECT message_id FROM user_seen_media WHERE user_id = $2)
-                GROUP BY category
-            ''', dl_type, call.from_user.id, main_cat)
-            for row in rows:
-                counts[row['category']] = row['count']
+        # Send Medias
+        import asyncio
+        from keyboards.inline import get_report_menu
+        sent_count = 0
+        for m in medias:
+            try:
+                await bot.copy_message(
+                    chat_id=user_id,
+                    from_chat_id=config.CONTENT_GROUP_ID,
+                    message_id=m['message_id'],
+                    caption="\u200b",
+                    reply_markup=get_report_menu(m['message_id'])
+                )
+                sent_count += 1
+                await conn.execute('INSERT INTO user_seen_media (user_id, message_id) VALUES ($1, $2) ON CONFLICT DO NOTHING', user_id, m['message_id'])
+                await asyncio.sleep(0.3) # prevent flood limit
+            except Exception as e:
+                logger.error(f"Download copy error: {e}")
+                
+        await state.clear()
+        
+        if isinstance(message_or_call, CallbackQuery):
+            try:
+                await message_or_call.message.delete()
+            except: pass
+        
+        info_text = f"✅ Toplam <b>{sent_count} adet</b> {type_tr} gönderildi!"
+        if total_token_cost > 0:
+            info_text += f"\n🪙 Harcanan: <b>{total_token_cost} Jeton</b>"
+        if total_free_cost > 0:
+            info_text += f"\n🎁 VIP Bedava Hakkından Düşülen: <b>{total_free_cost} limit</b>"
+            
+        from utils import get_profile_text
+        from keyboards.inline import get_main_menu
+        bot_info = await bot.get_me()
         
         try:
-            await call.message.delete()
-        except Exception:
-            pass
+            profile = await get_profile_text(user_id, db, bot)
+            await bot.send_message(user_id, info_text + "\n\n" + profile, reply_markup=get_main_menu(user_id, bot_info.username), parse_mode="HTML")
+        except: pass
+
+@router.callback_query(F.data.startswith("dlamount_"))
+async def amount_selected(call: CallbackQuery, state: FSMContext, db: Pool):
+    amount = int(call.data.split("_")[1])
+    data = await state.get_data()
+    category = data.get("category")
+    dl_type = data.get("dl_type")
+    main_cat = data.get("main_category", "nsfw")
+    
+    if not category or not dl_type:
+        return await call.answer("Oturum süresi doldu, lütfen baştan işlem yapın.", show_alert=True)
         
-        msg_text = f"✅ <b>{category}</b> havuzundan {type_tr.lower()} başarıyla teslim edildi!"
-        if used_free_pull:
-            msg_text += f"\n🎁 VIP Bedava Hakkı Kullanıldı! (Kalan: {10 - (free_pulls_today + cost)}/10)"
-            
-        msg_text += f"\n\nFarklı veya aynı kategoriden tekrar {type_tr.lower()} almak için aşağıdaki menüyü kullanabilirsin."
+    await call.answer(f"{amount} adet içerik getiriliyor...")
+    await execute_bulk_download(call, call.from_user.id, amount, category, dl_type, main_cat, db, state, call.bot)
+
+@router.message(DownloadState.waiting_for_amount)
+async def amount_typed(message: Message, state: FSMContext, db: Pool):
+    if not message.text or not message.text.isdigit():
+        return await message.answer("Lütfen geçerli bir SAYI girin (Örn: 5) veya İptal'e basın:")
         
-        from keyboards.inline import get_sub_categories_menu
-        await call.message.answer(
-            msg_text,
-            reply_markup=get_sub_categories_menu(main_cat, "dl", counts),
-            parse_mode="HTML"
-        )
-    except Exception as e:
-        logger.error(f"Post-download error: {e}")
+    amount = int(message.text)
+    if amount <= 0:
+        return await message.answer("Sayı 0'dan büyük olmalı.")
+    if amount > 50:
+        amount = 50
+        await message.answer("⚠️ Güvenlik sebebiyle tek seferde en fazla 50 içerik çekilebilir. 50 adet gönderiliyor...")
+        
+    data = await state.get_data()
+    category = data.get("category")
+    dl_type = data.get("dl_type")
+    main_cat = data.get("main_category", "nsfw")
+    
+    await execute_bulk_download(message, message.from_user.id, amount, category, dl_type, main_cat, db, state, message.bot)
 
 
 
