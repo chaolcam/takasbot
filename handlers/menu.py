@@ -863,6 +863,13 @@ async def mod_category_change(call: CallbackQuery, db: Pool):
             await conn.execute(f'UPDATE users SET {token_col} = {token_col} + $2 WHERE user_id = $1', reporter_id, cost)
             await conn.execute('UPDATE users SET warnings = warnings + 1 WHERE user_id = $1', uploader_id)
             
+            # Send notifications
+            try: await call.bot.send_message(reporter_id, f"✅ <b>Şikayetiniz Sonuçlandı:</b>\nYaptığınız 'Alakasız Kategori' şikayeti haklı bulundu. İçeriğin kategorisi <b>{new_cat}</b> olarak düzeltildi ve jetonunuz iade edildi.", parse_mode="HTML")
+            except: pass
+            
+            try: await call.bot.send_message(uploader_id, f"⚠️ <b>UYARI!</b>\nYüklediğiniz bir içerik yanlış kategoride olduğu için yöneticiler tarafından <b>{new_cat}</b> kategorisine taşındı ve sicilinize 1 uyarı işlendi.", parse_mode="HTML")
+            except: pass
+            
             warns = await conn.fetchval('SELECT warnings FROM users WHERE user_id = $1', uploader_id)
             if warns >= 3:
                 await conn.execute('UPDATE users SET is_banned = TRUE WHERE user_id = $1', uploader_id)
