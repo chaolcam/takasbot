@@ -92,7 +92,9 @@ async def init_db(pool):
             'ALTER TABLE users ADD COLUMN last_free_pull_date DATE;',
             'ALTER TABLE users ADD COLUMN vip_started_at TIMESTAMP;',
             'ALTER TABLE users ADD COLUMN last_vip_pull_day INTEGER DEFAULT -1;',
-            'ALTER TABLE users ADD COLUMN last_free_pull_day INTEGER DEFAULT -1;'
+            'ALTER TABLE users ADD COLUMN last_free_pull_day INTEGER DEFAULT -1;',
+            'ALTER TABLE users ADD COLUMN nsfw_photo_points INTEGER DEFAULT 0;',
+            'ALTER TABLE users ADD COLUMN nsfw_video_points INTEGER DEFAULT 0;'
         ]:
             try:
                 await conn.execute(col_query)

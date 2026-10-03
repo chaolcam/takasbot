@@ -17,6 +17,60 @@ logger = logging.getLogger(__name__)
 
 router = Router()
 
+# --- Jeton Hesaplama Yardımcısı ---
+import json
+import os
+
+async def award_media_tokens(conn, user_id: int, main_cat: str, sub_cat: str, photo_count: int, video_count: int) -> tuple[int, int]:
+    """
+    Belirli kategori oranlarına (ratios) göre küsüratlı hesaplama yapar ve kullanıcıya jetonlarını ekler.
+    Kazanılan net (tam) fotoğraf ve video jetonu miktarını (photo_earned, video_earned) döndürür.
+    """
+    photo_ratio = 1.0
+    video_ratio = 1.0
+    
+    try:
+        with open("categories.json", "r", encoding="utf-8") as f:
+            cat_data = json.load(f)
+            ratios = cat_data.get("main_categories", {}).get(main_cat, {}).get("ratios", {})
+            if sub_cat in ratios:
+                sub_ratio = ratios[sub_cat]
+                photo_ratio = float(sub_ratio.get("photo", 1))
+                video_ratio = float(sub_ratio.get("video", 1))
+    except Exception as e:
+        print(f"Ratio okunurken hata: {e}")
+        
+    # Her 1 medya için 1000 puan (tam jeton = 1000 puan). Eğer ratio 4 ise (4 medya = 1 jeton), 1 medya = 1000 / 4 = 250 puan.
+    photo_pts_to_add = int((photo_count * 1000) / photo_ratio) if photo_ratio > 0 else 0
+    video_pts_to_add = int((video_count * 1000) / video_ratio) if video_ratio > 0 else 0
+    
+    row = await conn.fetchrow(f'SELECT {main_cat}_photo_points, {main_cat}_video_points FROM users WHERE user_id = $1', user_id)
+    if not row:
+        return 0, 0
+        
+    current_photo_pts = row[f'{main_cat}_photo_points'] or 0
+    current_video_pts = row[f'{main_cat}_video_points'] or 0
+    
+    new_photo_pts = current_photo_pts + photo_pts_to_add
+    new_video_pts = current_video_pts + video_pts_to_add
+    
+    photo_earned = new_photo_pts // 1000
+    video_earned = new_video_pts // 1000
+    
+    remainder_photo_pts = new_photo_pts % 1000
+    remainder_video_pts = new_video_pts % 1000
+    
+    await conn.execute(f'''
+        UPDATE users 
+        SET {main_cat}_photo_tokens = COALESCE({main_cat}_photo_tokens, 0) + $1,
+            {main_cat}_video_tokens = COALESCE({main_cat}_video_tokens, 0) + $2,
+            {main_cat}_photo_points = $3,
+            {main_cat}_video_points = $4
+        WHERE user_id = $5
+    ''', photo_earned, video_earned, remainder_photo_pts, remainder_video_pts, user_id)
+    
+    return photo_earned, video_earned
+
 # --- ANA MENÜ YÖNLENDİRMELERİ ---
 @router.callback_query(F.data == "menu_ref")
 async def show_ref_menu(call: CallbackQuery, db: Pool):
@@ -81,7 +135,8 @@ async def start_upload(call: CallbackQuery, state: FSMContext, db: Pool):
         await call.message.edit_text(
             f"📤 <b>İçerik Yükle</b>\n"
             f"🪙 Jetonların: {photo_t} Fotoğraf | {video_t} Video\n\n"
-            f"Lütfen bir kategori seç:\n(Parantez içindeki sayılar o kategorideki toplam medya sayılarıdır)",
+            f"Lütfen bir kategori seç:\n(Parantez içindeki sayılar o kategorideki toplam medya sayılarıdır)\n\n"
+            f"⚠️ <b>DİKKAT:</b> Lütfen kategorilere ifşa olmayan, alakasız içerikler yüklemeyiniz yoksa hesabınız banlanır. Normal (ifşa olmayan) fotoğraf ve videolarınızı lütfen <b>Normal içerikler</b> kategorisine atınız.",
             reply_markup=get_sub_categories_menu(main_cat, "upload", counts),
             parse_mode="HTML"
         )
@@ -291,6 +346,21 @@ async def category_selected_for_upload(call: CallbackQuery, state: FSMContext):
     
     await call.message.delete()
     
+    import json
+    photo_ratio = 1
+    video_ratio = 1
+    try:
+        data_state = await state.get_data()
+        main_cat = data_state.get("main_category", "nsfw")
+        with open("categories.json", "r", encoding="utf-8") as f:
+            cat_data = json.load(f)
+            ratios = cat_data.get("main_categories", {}).get(main_cat, {}).get("ratios", {})
+            if category in ratios:
+                photo_ratio = ratios[category].get("photo", 1)
+                video_ratio = ratios[category].get("video", 1)
+    except:
+        pass
+        
     from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
     from aiogram.utils.keyboard import InlineKeyboardBuilder
     builder = InlineKeyboardBuilder()
@@ -298,11 +368,15 @@ async def category_selected_for_upload(call: CallbackQuery, state: FSMContext):
     builder.add(InlineKeyboardButton(text="🔙 İptal / Ana Menü", callback_data="menu_main"))
     builder.adjust(1)
     
+    warning_text = "ℹ️ <i>Unutma: Alakasız içerikler şikayet edilirse uyarı ve ceza alırsın.</i>"
+    if category == "Normal içerikler":
+        warning_text = "⚠️ <b>ÖNEMLİ:</b> Bu kategoriye SADECE ifşa OLMAYAN, normal (günlük) içerikler yükleyiniz! İfşa içerikler yüklerseniz banlanırsınız."
+    
     await call.message.answer(
         f"📂 Seçilen Kategori: <b>{category}</b>\n\n"
         "Takaslamak istediğiniz fotoğrafı, videoyu veya dosyayı şimdi gönderebilirsiniz. <b>Tüm yüklemeleriniz bittikten sonra aşağıdaki butona basmayı unutmayın!</b>\n\n"
-        "💡 <b>Bilgi:</b> Yüklediğin her 1 fotoğraf sana 1 Fotoğraf Jetonu, her 1 video ise 1 Video Jetonu kazandırır.\n\n"
-        "ℹ️ <i>Unutma: Alakasız içerikler şikayet edilirse uyarı ve ceza alırsın.</i>",
+        f"💡 <b>Bilgi:</b> Bu kategori için oranlar: Her <b>{photo_ratio} Fotoğraf = 1 Fotoğraf Jetonu</b>, her <b>{video_ratio} Video = 1 Video Jetonu</b> kazandırır. (Küsüratlar birikir)\n\n"
+        f"{warning_text}",
         reply_markup=builder.as_markup(),
         parse_mode="HTML"
     )
@@ -517,14 +591,26 @@ async def _process_media_upload(message: Message, state: FSMContext, db: Pool):
             VALUES ($1, $2, $3, $4, $5, $6, $7)
         ''', file_hash, user_id, sent_msg.message_id, category, main_cat, phash_str, media_type)
         
-        token_col = f"{main_cat}_photo_tokens" if media_type == "photo" else f"{main_cat}_video_tokens"
-        await conn.execute(f'''
+        # Award tokens using fractional points
+        photo_count = 1 if media_type == 'photo' else 0
+        video_count = 1 if media_type == 'video' else 0
+        p_earned, v_earned = await award_media_tokens(conn, user_id, main_cat, category, photo_count, video_count)
+        
+        # Update upload stats
+        await conn.execute('''
             UPDATE users 
-            SET {token_col} = {token_col} + 1,
-                uploads_today = CASE WHEN last_upload_date = $2 THEN uploads_today + 1 ELSE 1 END,
+            SET uploads_today = CASE WHEN last_upload_date = $2 THEN uploads_today + 1 ELSE 1 END,
                 last_upload_date = $2
             WHERE user_id = $1
         ''', user_id, current_date)
+        
+        # Give notification if earned
+        if p_earned > 0 or v_earned > 0:
+            reward_text = []
+            if p_earned > 0: reward_text.append(f"<b>{p_earned} Foto Jetonu</b>")
+            if v_earned > 0: reward_text.append(f"<b>{v_earned} Video Jetonu</b>")
+            try: await message.answer(f"🎉 <b>{category}</b> içeriğiniz havuza eklendi ve +{' ve +'.join(reward_text)} kazandınız!", parse_mode="HTML")
+            except: pass
     
     await update_state(media_type)
 
@@ -556,15 +642,20 @@ async def approve_single(call: CallbackQuery, db: Pool):
             ''', media['file_hash'], media['uploader_id'], sent_msg.message_id, media['category'], media['main_category'], media['phash'], media['media_type'])
             
             main_cat = media['main_category']
-            token_col = f"{main_cat}_photo_tokens" if media['media_type'] == "photo" else f"{main_cat}_video_tokens"
-            type_tr = "Fotoğraf Jetonu" if media['media_type'] == "photo" else "Video Jetonu"
+            photo_count = 1 if media['media_type'] == 'photo' else 0
+            video_count = 1 if media['media_type'] == 'video' else 0
             
-            await conn.execute(f'UPDATE users SET {token_col} = {token_col} + 1, trust_score = trust_score + 1 WHERE user_id = $1', media['uploader_id'])
+            p_earned, v_earned = await award_media_tokens(conn, media['uploader_id'], main_cat, media['category'], photo_count, video_count)
+            await conn.execute('UPDATE users SET trust_score = trust_score + 1 WHERE user_id = $1', media['uploader_id'])
             await conn.execute('DELETE FROM pending_media WHERE id = $1', pending_id)
             
-            try:
-                await call.bot.send_message(media['uploader_id'], f"🎉 <b>{media['category']}</b> kategorisine gönderdiğiniz içerik ONAYLANDI! +1 {type_tr} kazandınız.", parse_mode="HTML")
-            except: pass
+            if p_earned > 0 or v_earned > 0:
+                reward_text = []
+                if p_earned > 0: reward_text.append(f"<b>{p_earned} Foto Jetonu</b>")
+                if v_earned > 0: reward_text.append(f"<b>{v_earned} Video Jetonu</b>")
+                try:
+                    await call.bot.send_message(media['uploader_id'], f"🎉 <b>{media['category']}</b> kategorisine gönderdiğiniz içerik ONAYLANDI! +{' ve +'.join(reward_text)} kazandınız.", parse_mode="HTML")
+                except: pass
             
             await call.message.edit_caption(caption=f"✅ İçerik ONAYLANDI ve havuza eklendi.\nGönderen: <code>{media['uploader_id']}</code>", parse_mode="HTML")
         except Exception as e:
@@ -617,16 +708,22 @@ async def approve_album(call: CallbackQuery, db: Pool):
                 print(e)
                 
         main_cat = medias[0]['main_category']
-        await conn.execute(f'UPDATE users SET {main_cat}_photo_tokens = {main_cat}_photo_tokens + $1, {main_cat}_video_tokens = {main_cat}_video_tokens + $2, trust_score = trust_score + 1 WHERE user_id = $3', photo_count, video_count, uploader_id)
+        p_earned, v_earned = await award_media_tokens(conn, uploader_id, main_cat, category, photo_count, video_count)
+        
+        await conn.execute('UPDATE users SET trust_score = trust_score + 1 WHERE user_id = $1', uploader_id)
         await conn.execute('DELETE FROM pending_media WHERE group_id = $1', group_id)
         
-        reward_text = []
-        if photo_count > 0: reward_text.append(f"<b>{photo_count} Fotoğraf Jetonu</b>")
-        if video_count > 0: reward_text.append(f"<b>{video_count} Video Jetonu</b>")
-        
-        try:
-            await call.bot.send_message(uploader_id, f"🎉 <b>{category}</b> kategorisine gönderdiğiniz ALBÜM ({count} medya) ONAYLANDI! +{' ve +'.join(reward_text)} kazandınız.", parse_mode="HTML")
-        except: pass
+        if p_earned > 0 or v_earned > 0:
+            reward_text = []
+            if p_earned > 0: reward_text.append(f"<b>{p_earned} Foto Jetonu</b>")
+            if v_earned > 0: reward_text.append(f"<b>{v_earned} Video Jetonu</b>")
+            try:
+                await call.bot.send_message(uploader_id, f"🎉 <b>{category}</b> kategorisine gönderdiğiniz ALBÜM ({count} medya) ONAYLANDI! +{' ve +'.join(reward_text)} kazandınız.", parse_mode="HTML")
+            except: pass
+        else:
+            try:
+                await call.bot.send_message(uploader_id, f"✅ <b>{category}</b> kategorisine gönderdiğiniz ALBÜM ({count} medya) ONAYLANDI! (Jeton oranını doldurduğunuzda hesabınıza eklenecektir)", parse_mode="HTML")
+            except: pass
         
         await call.message.edit_text(text=f"✅ Albüm ONAYLANDI ve havuza eklendi ({count} medya).\nGönderen: <code>{uploader_id}</code>", parse_mode="HTML")
 
