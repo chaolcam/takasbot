@@ -32,26 +32,36 @@ def extract_target_id(message: Message, args: list) -> int | None:
     return None
 
 @router.message(Command("admin_yardim", "admin"))
-async def cmd_admin_help(message: Message):
-    if not is_owner(message): return
+async def cmd_admin_help(message: Message, db: Pool):
+    if not await is_mod_or_owner(message, db): return
+    
+    is_admin = is_owner(message)
     
     help_text = (
-        "🛠️ <b>ADMİN KOMUTLARI LİSTESİ</b>\n\n"
+        "🛠️ <b>YETKİLİ KOMUTLARI LİSTESİ</b>\n\n"
         "🔸 <b>Moderasyon & Kullanıcı İşlemleri</b>\n"
+        "<code>/incele [ID]</code> - Kullanıcının tüm detaylı istatistiklerini (jeton, yükleme, son işlemler) gösterir.\n"
+        "<code>/listele</code> - Sistemdeki en çok jetona, yıldıza sahip olanları ve VIP üyeleri listeler.\n"
         "<code>/ban [ID]</code> - Kullanıcıyı süresiz yasaklar.\n"
         "<code>/unban [ID]</code> - Kullanıcının yasağını açar ve uyarılarını sıfırlar.\n"
         "<code>/warn [ID]</code> - Kullanıcıya 1 uyarı verir. (3 uyarı = Otomatik Ban)\n"
         "<code>/unwarn [ID]</code> - Kullanıcının 1 uyarısını siler.\n"
-        "<code>/mod [ID]</code> - Kullanıcıyı moderatör (admin) yapar.\n"
-        "<code>/unmod [ID]</code> - Kullanıcının moderatörlüğünü alır.\n\n"
-        "🔸 <b>Ödül & Satış İşlemleri</b>\n"
-        "<code>/jeton [ID] [photo|video] [Miktar]</code> - Kullanıcıya jeton ekler.\n"
-        "<code>/vip [ID] [Gün]</code> - Kullanıcıya VIP üyelik tanımlar veya süresini uzatır.\n"
-        "<code>/createcode [Kod] [Sınır] [Foto Jeton] [Video Jeton] [VIP Gün]</code> - Yeni bir promosyon/hediye kodu oluşturur.\n\n"
-        "🔸 <b>Sistem & İstatistikler</b>\n"
-        "<code>/stats</code> - Bot, havuz ve kullanıcı istatistiklerini gösterir.\n"
-        "<code>/setup_topics</code> - Havuz grubundaki (Log vs.) eksik kategori forum alt başlıklarını oluşturur.\n"
     )
+    
+    if is_admin:
+        help_text += (
+            "<code>/mod [ID]</code> - Kullanıcıyı moderatör yapar.\n"
+            "<code>/unmod [ID]</code> - Kullanıcının moderatörlüğünü alır.\n\n"
+            "🔸 <b>Ödül & Satış İşlemleri (Sadece Admin)</b>\n"
+            "<code>/jeton [ID] [photo|video] [Miktar]</code> - Kullanıcıya jeton ekler.\n"
+            "<code>/vip [ID] [Gün]</code> - Kullanıcıya VIP üyelik verir.\n"
+            "<code>/unvip [ID]</code> - Kullanıcının VIP üyeliğini alır.\n"
+            "<code>/createcode [Kod] [Sınır] [P] [V] [VIP]</code> - Promosyon kodu üretir.\n\n"
+            "🔸 <b>Sistem & İstatistikler</b>\n"
+            "<code>/stats</code> - Bot istatistiklerini gösterir.\n"
+            "<code>/setup_topics</code> - Alt başlıkları oluşturur.\n"
+        )
+    
     await message.answer(help_text, parse_mode="HTML")
 
 @router.message(Command("mod"))
