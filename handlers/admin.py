@@ -142,6 +142,24 @@ async def cmd_vip(message: Message, db: Pool):
         
     await message.answer(f"👑 {target_id} ID'li kullanıcıya {days} gün VIP tanımlandı.\nBitiş: {new_vip.strftime('%Y-%m-%d %H:%M')}")
 
+@router.message(Command("unvip"))
+async def cmd_unvip(message: Message, db: Pool):
+    if not is_owner(message): return
+    args = message.text.split()
+    target_id = extract_target_id(message, args)
+    
+    if not target_id:
+        return await message.answer("Kullanım: /unvip [Kullanıcı_ID]")
+        
+    async with db.acquire() as conn:
+        user = await conn.fetchrow('SELECT vip_until FROM users WHERE user_id = $1', target_id)
+        if not user:
+            return await message.answer("Kullanıcı veritabanında bulunamadı.")
+            
+        await conn.execute('UPDATE users SET vip_until = NULL, vip_started_at = NULL WHERE user_id = $1', target_id)
+        
+    await message.answer(f"👑 {target_id} ID'li kullanıcının VIP üyeliği iptal edildi.")
+
 @router.message(Command("stats"))
 async def cmd_stats(message: Message, db: Pool):
     if not is_owner(message): return
