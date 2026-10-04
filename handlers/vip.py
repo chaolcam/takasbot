@@ -61,7 +61,7 @@ async def vip_download_start(call: CallbackQuery, db: Pool):
         
         if not vip_until or vip_until < now:
             from keyboards.inline import get_store_vip_menu
-            await call.message.edit_text("👑 <b>VIP İçerik Al</b>\n\nBu alanı kullanabilmek için VIP üye olmalısınız. VIP üyeler, piyasadaki en nadir içeriklere günde 5 kez erişebilir!", reply_markup=get_store_vip_menu(), parse_mode="HTML")
+            await call.message.edit_text("👑 <b>VIP İçerik Al</b>\n\nBu alanı kullanabilmek için VIP üye olmalısınız. VIP üyeler, piyasadaki en nadir içeriklere günde 5 kez erişebilir!\n\n🔓 <b>Ayrıca VIP üyeler bot üzerinden çektikleri TÜM içerikleri telefonlarına kaydedebilir ve başka sohbetlere iletebilirler!</b> (Normal üyelerde bu özellik kapalıdır)", reply_markup=get_store_vip_menu(), parse_mode="HTML")
             return
             
         vip_started = user['vip_started_at']
