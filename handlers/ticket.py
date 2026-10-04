@@ -80,6 +80,12 @@ async def process_support_message(message: Message, state: FSMContext, db: Pool)
         if existing:
             thread_id = existing['thread_id']
             try:
+                # Try to reopen in case it was closed
+                try:
+                    await message.bot.reopen_forum_topic(chat_id=config.SUPPORT_GROUP_ID, message_thread_id=thread_id)
+                except Exception:
+                    pass # Already open or no permissions
+                    
                 # Forward the message to the existing topic
                 await message.bot.send_message(
                     chat_id=config.SUPPORT_GROUP_ID,
@@ -126,9 +132,6 @@ async def admin_reply_to_ticket(message: Message, db: Pool):
         async with db.acquire() as conn:
             ticket = await conn.fetchrow('SELECT user_id FROM tickets WHERE thread_id = $1', message.message_thread_id)
             if ticket:
-                # Delete from DB
-                await conn.execute('DELETE FROM tickets WHERE thread_id = $1', message.message_thread_id)
-                
                 # Notify user
                 try:
                     await message.bot.send_message(ticket['user_id'], "✅ <b>Destek talebiniz çözümlenmiş ve kapatılmıştır.</b>", parse_mode="HTML")
@@ -138,11 +141,12 @@ async def admin_reply_to_ticket(message: Message, db: Pool):
                 # Close the forum topic
                 try:
                     await message.bot.close_forum_topic(chat_id=config.SUPPORT_GROUP_ID, message_thread_id=message.message_thread_id)
-                    await message.answer("✅ Destek talebi başarıyla kapatıldı.")
+                    await message.answer("✅ Destek talebi başarıyla kapatıldı. (Kullanıcı tekrar yazarsa bu konu otomatik açılır)")
                 except Exception as e:
                     print(f"Topic close error: {e}")
+                    await message.answer("✅ Kullanıcıya bilgi verildi. (Konu kapatılamadı, yetkileri kontrol edin)")
             else:
-                await message.answer("⚠️ Bu konuya ait aktif bir destek talebi bulunamadı.")
+                await message.answer("⚠️ Bu konuya ait bir kayıt bulunamadı.")
         return
         
     # If it's a normal reply from admin, send it to the user
