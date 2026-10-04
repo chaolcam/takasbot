@@ -41,6 +41,18 @@ async def init_db(pool):
             )
         ''')
         
+        # İşlem Geçmişi Tablosu
+        await conn.execute('''
+            CREATE TABLE IF NOT EXISTS transaction_logs (
+                id SERIAL PRIMARY KEY,
+                user_id BIGINT NOT NULL,
+                action_type TEXT NOT NULL,
+                amount INTEGER NOT NULL,
+                description TEXT,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        ''')
+        
         try:
             await conn.execute('ALTER TABLE media_hashes ADD COLUMN phash TEXT;')
         except asyncpg.exceptions.DuplicateColumnError:

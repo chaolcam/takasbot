@@ -26,6 +26,9 @@ def extract_target_id(message: Message, args: list) -> int | None:
             match = re.search(r"(?:ID|Yükleyen|Eden):\s*(\d+)", text)
             if match:
                 return int(match.group(1))
+        # Support grubu gibi yerlerde direkt mesaja yanıt verildiyse yollayanın ID'sini al
+        if message.reply_to_message.from_user:
+            return message.reply_to_message.from_user.id
     return None
 
 @router.message(Command("admin_yardim", "admin"))
@@ -405,7 +408,25 @@ async def cmd_incele(message: Message, db: Pool):
         f"<b>Güven Skoru:</b> {user['trust_score'] if user['trust_score'] is not None else 0}\n"
     )
     
-    await message.answer(text, parse_mode="HTML")
+    async with db.acquire() as conn:
+        txs = await conn.fetch('''
+            SELECT action_type, amount, description, created_at 
+            FROM transaction_logs 
+            WHERE user_id = $1 
+            ORDER BY created_at DESC 
+            LIMIT 5
+        ''', target_id)
+        
+    tx_text = "\n\n<b>📜 Son 5 İşlem:</b>\n"
+    if not txs:
+        tx_text += "Kayıt yok."
+    else:
+        for t in txs:
+            date_str = t['created_at'].strftime('%d.%m %H:%M')
+            action = "🔴 Harcadı" if t['action_type'].startswith("SPEND") else "🟢 Kazandı"
+            tx_text += f"• {date_str} | {action} <b>{t['amount']}</b> | {t['description']}\n"
+            
+    await message.answer(text + tx_text, parse_mode="HTML")
 
 @router.message(Command("duyuru"))
 async def cmd_duyuru(message: Message, db: Pool):

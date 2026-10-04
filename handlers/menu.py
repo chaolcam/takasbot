@@ -69,6 +69,11 @@ async def award_media_tokens(conn, user_id: int, main_cat: str, sub_cat: str, ph
         WHERE user_id = $5
     ''', photo_earned, video_earned, remainder_photo_pts, remainder_video_pts, user_id)
     
+    if photo_earned > 0:
+        await conn.execute('INSERT INTO transaction_logs (user_id, action_type, amount, description) VALUES ($1, $2, $3, $4)', user_id, 'EARN_PHOTO', photo_earned, f'{sub_cat} kategorisine yükleme')
+    if video_earned > 0:
+        await conn.execute('INSERT INTO transaction_logs (user_id, action_type, amount, description) VALUES ($1, $2, $3, $4)', user_id, 'EARN_VIDEO', video_earned, f'{sub_cat} kategorisine yükleme')
+        
     return photo_earned, video_earned
 
 # --- ANA MENÜ YÖNLENDİRMELERİ ---
@@ -405,6 +410,8 @@ async def execute_bulk_download(message_or_call, user_id: int, amount: int, cate
             
         if total_token_cost > 0:
             await conn.execute(f'UPDATE users SET {token_col} = {token_col} - $2 WHERE user_id = $1', user_id, total_token_cost)
+            t_type = "SPEND_PHOTO" if dl_type == "photo" else "SPEND_VIDEO"
+            await conn.execute('INSERT INTO transaction_logs (user_id, action_type, amount, description) VALUES ($1, $2, $3, $4)', user_id, t_type, total_token_cost, f'{category} kategorisinden içerik çekimi ({final_token_items} adet)')
             
         # Send Medias
         import asyncio
@@ -1033,11 +1040,11 @@ async def mod_process_report(call: CallbackQuery, db: Pool):
                 except: pass
                 await call.message.edit_caption(caption=f"{caption}\n\n✅ <b>SONUÇ:</b> Şikayet onaylandı, içerik silindi, yükleyen banlandı, jeton iade edildi.", parse_mode="HTML")
             else:
-                # Yanlış: Reporter'dan 2 Jeton ceza kesilir, uyarı verilir
-                await conn.execute(f'UPDATE users SET {token_col} = {token_col} - 2, warnings = warnings + 1 WHERE user_id = $1', reporter_id)
-                try: await call.bot.send_message(reporter_id, "❌ <b>Şikayetiniz Sonuçlandı:</b>\nYaptığınız 'Pedofili' şikayeti <b>ASILSIZ</b> bulundu. Ağır bir kuralı asılsız yere kullandığınız için hesabınızdan 2 ceza jetonu kesildi ve sicilinize uyarı işlendi.", parse_mode="HTML")
+                # Yanlış: Reporter'dan 2 Jeton ceza kesilir, uyarı verilmez
+                await conn.execute(f'UPDATE users SET {token_col} = {token_col} - 2 WHERE user_id = $1', reporter_id)
+                try: await call.bot.send_message(reporter_id, "❌ <b>Şikayetiniz Sonuçlandı:</b>\nYaptığınız 'Pedofili' şikayeti <b>ASILSIZ</b> bulundu. Ağır bir kuralı asılsız yere kullandığınız için hesabınızdan 2 ceza jetonu kesildi.", parse_mode="HTML")
                 except: pass
-                await call.message.edit_caption(caption=f"{caption}\n\n❌ <b>SONUÇ:</b> Şikayet reddedildi, şikayetçiye 2 jeton ceza ve uyarı verildi.", parse_mode="HTML")
+                await call.message.edit_caption(caption=f"{caption}\n\n❌ <b>SONUÇ:</b> Şikayet reddedildi, şikayetçiye 2 jeton ceza verildi.", parse_mode="HTML")
                 
         elif reason_code == "cat":
             if action == "ok":
@@ -1046,11 +1053,10 @@ async def mod_process_report(call: CallbackQuery, db: Pool):
                 await call.message.edit_reply_markup(reply_markup=get_admin_report_category_menu(message_id))
                 return
             else:
-                # Yanlış: Reporter'a 1 Uyarı
-                await conn.execute('UPDATE users SET warnings = warnings + 1 WHERE user_id = $1', reporter_id)
-                try: await call.bot.send_message(reporter_id, "❌ <b>Şikayetiniz Sonuçlandı:</b>\nYaptığınız 'Alakasız Kategori' şikayeti <b>ASILSIZ</b> bulundu. İçerik doğru kategoride olduğu için sicilinize 1 uyarı işlendi.", parse_mode="HTML")
+                # Yanlış: Uyarı kaldırıldı, sadece jetonu yanar
+                try: await call.bot.send_message(reporter_id, "❌ <b>Şikayetiniz Sonuçlandı:</b>\nYaptığınız 'Alakasız Kategori' şikayeti <b>ASILSIZ</b> bulundu. Şikayet için harcadığınız jeton yandı.", parse_mode="HTML")
                 except: pass
-                await call.message.edit_caption(caption=f"{caption}\n\n❌ <b>SONUÇ:</b> Şikayet reddedildi, şikayetçiye 1 uyarı verildi.", parse_mode="HTML")
+                await call.message.edit_caption(caption=f"{caption}\n\n❌ <b>SONUÇ:</b> Şikayet reddedildi (Şikayetçinin jetonu yandı).", parse_mode="HTML")
 
         elif reason_code == "spam":
             if action == "ok":
@@ -1066,11 +1072,10 @@ async def mod_process_report(call: CallbackQuery, db: Pool):
                 except: pass
                 await call.message.edit_caption(caption=f"{caption}\n\n✅ <b>SONUÇ:</b> Şikayet onaylandı, içerik silindi, yükleyene uyarı, şikayetçiye jeton iade.", parse_mode="HTML")
             else:
-                # Yanlış: Reporter'a 1 Uyarı
-                await conn.execute('UPDATE users SET warnings = warnings + 1 WHERE user_id = $1', reporter_id)
-                try: await call.bot.send_message(reporter_id, "❌ <b>Şikayetiniz Sonuçlandı:</b>\nYaptığınız 'Saçma İçerik' şikayeti <b>ASILSIZ</b> bulundu. İçerik geçerli olduğu için sicilinize 1 uyarı işlendi.", parse_mode="HTML")
+                # Yanlış: Uyarı kaldırıldı, sadece jetonu yanar
+                try: await call.bot.send_message(reporter_id, "❌ <b>Şikayetiniz Sonuçlandı:</b>\nYaptığınız 'Saçma İçerik' şikayeti <b>ASILSIZ</b> bulundu. Şikayet için harcadığınız jeton yandı.", parse_mode="HTML")
                 except: pass
-                await call.message.edit_caption(caption=f"{caption}\n\n❌ <b>SONUÇ:</b> Şikayet reddedildi, şikayetçiye 1 uyarı verildi.", parse_mode="HTML")
+                await call.message.edit_caption(caption=f"{caption}\n\n❌ <b>SONUÇ:</b> Şikayet reddedildi (Şikayetçinin jetonu yandı).", parse_mode="HTML")
 
         # Check for bans on 3 warnings (for uploader or reporter)
         for u_id in [uploader_id, reporter_id]:
