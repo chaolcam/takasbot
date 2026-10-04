@@ -31,7 +31,7 @@ async def store_video(call: CallbackQuery):
 
 @router.callback_query(F.data == "store_vip")
 async def store_vip(call: CallbackQuery):
-    await call.message.edit_text("👑 <b>VIP Satın Al</b>\n\nVIP üyeler, VIP havuzundan günde 5 özel içerik çekme hakkına sahiptir.", reply_markup=get_store_vip_menu(), parse_mode="HTML")
+    await call.message.edit_text("👑 <b>VIP Satın Al</b>\n\nVIP üyeler, VIP havuzundan günde 5 özel içerik çekme hakkına sahiptir.\n\n🔓 <b>Ayrıca VIP üyeler bot üzerinden çektikleri TÜM içerikleri telefonlarına kaydedebilir ve başka sohbetlere iletebilirler!</b> (Normal üyelerde bu özellik kapalıdır)", reply_markup=get_store_vip_menu(), parse_mode="HTML")
 
 @router.callback_query(F.data.startswith("buy_token_"))
 async def buy_token_invoice(call: CallbackQuery):

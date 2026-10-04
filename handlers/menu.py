@@ -301,11 +301,12 @@ async def execute_bulk_download(message_or_call, user_id: int, amount: int, cate
     cost_per_item = 1 if dl_type == "photo" else 2
     
     async with db.acquire() as conn:
-        user = await conn.fetchrow(f'SELECT {main_cat}_{dl_type}_tokens, vip_until, free_pulls_today, vip_started_at, last_free_pull_day FROM users WHERE user_id = $1', user_id)
+        user = await conn.fetchrow(f'SELECT {main_cat}_{dl_type}_tokens, vip_until, free_pulls_today, vip_started_at, last_free_pull_day, is_mod FROM users WHERE user_id = $1', user_id)
         if not user: return
         
         token_col = f'{main_cat}_{dl_type}_tokens'
         tokens = user[token_col]
+        is_mod = user['is_mod']
         
         from datetime import datetime
         now = datetime.now()
@@ -315,6 +316,10 @@ async def execute_bulk_download(message_or_call, user_id: int, amount: int, cate
         
         if user['vip_until'] and user['vip_until'] > now:
             is_vip = True
+            
+        can_save_content = True if (is_vip or is_mod or user_id == config.ADMIN_ID) else False
+        
+        if is_vip:
             if vip_started:
                 current_vip_day = int((now - vip_started).total_seconds() / 86400)
                 
@@ -424,7 +429,8 @@ async def execute_bulk_download(message_or_call, user_id: int, amount: int, cate
                     from_chat_id=config.CONTENT_GROUP_ID,
                     message_id=m['message_id'],
                     caption="\u200b",
-                    reply_markup=get_report_menu(m['message_id'])
+                    reply_markup=get_report_menu(m['message_id']),
+                    protect_content=not can_save_content
                 )
                 sent_count += 1
                 await conn.execute('INSERT INTO user_seen_media (user_id, message_id) VALUES ($1, $2) ON CONFLICT DO NOTHING', user_id, m['message_id'])
@@ -444,6 +450,9 @@ async def execute_bulk_download(message_or_call, user_id: int, amount: int, cate
             info_text += f"\n🪙 Harcanan: <b>{total_token_cost} Jeton</b>"
         if total_free_cost > 0:
             info_text += f"\n🎁 VIP Bedava Hakkından Düşülen: <b>{total_free_cost} limit</b>"
+            
+        if not can_save_content:
+            info_text += f"\n\n<i>ℹ️ İçerikleri galerine kaydetmek ve iletmek ister misin? Mağazadan VIP alarak kısıtlamaları kaldırabilirsin!</i>"
             
         from utils import get_profile_text
         from keyboards.inline import get_main_menu
