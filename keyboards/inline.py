@@ -73,9 +73,11 @@ def get_ref_menu(user_id: int, bot_username: str):
 
 def get_support_menu():
     builder = InlineKeyboardBuilder()
+    builder.row(InlineKeyboardButton(text="🔓 Ban açtırma / Uyarı sildirme", callback_data="support_topic_ban"))
     builder.row(InlineKeyboardButton(text="🪙 Jeton Yüklenmedi", callback_data="support_topic_jeton"))
     builder.row(InlineKeyboardButton(text="👑 VIP Üyelik Sorunu", callback_data="support_topic_vip"))
     builder.row(InlineKeyboardButton(text="🐛 Botta Hata/Bug Var", callback_data="support_topic_bug"))
+    builder.row(InlineKeyboardButton(text="🤝 Reklam ve İşbirliği", callback_data="support_topic_collab"))
     builder.row(InlineKeyboardButton(text="💬 Diğer (Yazarak Anlat)", callback_data="support_topic_other"))
     builder.row(InlineKeyboardButton(text="🔙 Ana Menü", callback_data="menu_main"))
     return builder.as_markup()

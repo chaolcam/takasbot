@@ -38,9 +38,11 @@ async def support_topic_selected(call: CallbackQuery, state: FSMContext, db: Poo
     topic = call.data.split("_")[2]
     
     topic_names = {
+        "ban": "🔓 Ban açtırma / Uyarı sildirme",
         "jeton": "🪙 Jeton Yüklenmedi",
         "vip": "👑 VIP Üyelik Sorunu",
         "bug": "🐛 Botta Hata/Bug Var",
+        "collab": "🤝 Reklam ve İşbirliği",
         "other": "💬 Diğer"
     }
     
