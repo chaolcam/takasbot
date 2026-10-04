@@ -424,12 +424,14 @@ async def execute_bulk_download(message_or_call, user_id: int, amount: int, cate
         sent_count = 0
         for m in medias:
             try:
+                caption_text = "\u200b" if can_save_content else "<i>ℹ️ Bu medyayı telefonunuza kaydetmek veya başka birine iletmek için VIP olabilirsiniz.</i>"
                 await bot.copy_message(
                     chat_id=user_id,
                     from_chat_id=config.CONTENT_GROUP_ID,
                     message_id=m['message_id'],
-                    caption="\u200b",
-                    reply_markup=get_report_menu(m['message_id']),
+                    caption=caption_text,
+                    parse_mode="HTML",
+                    reply_markup=get_report_menu(m['message_id'], can_save_content),
                     protect_content=not can_save_content
                 )
                 sent_count += 1

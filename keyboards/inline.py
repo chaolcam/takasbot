@@ -161,9 +161,12 @@ def get_download_success_menu(category: str):
     builder.adjust(1)
     return builder.as_markup()
 
-def get_report_menu(message_id: int):
+def get_report_menu(message_id: int, can_save_content: bool = True):
     builder = InlineKeyboardBuilder()
     builder.add(InlineKeyboardButton(text="👎 Şikayet Et", callback_data=f"report_{message_id}"))
+    if not can_save_content:
+        builder.add(InlineKeyboardButton(text="👑 VIP Ol (Kaydetmeyi Aç)", callback_data="buy_vip_from_media"))
+    builder.adjust(1)
     return builder.as_markup()
 
 def get_report_reasons_menu(message_id: int):
