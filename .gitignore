@@ -4,3 +4,4 @@ __pycache__/
 .env
 .idea/
 takasbot.service
+rename_cat.py
