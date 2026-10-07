@@ -192,7 +192,7 @@ async def spin_wheel(call: CallbackQuery, db: Pool):
         
         is_free_spin = (last_spin != today)
         if not is_free_spin and extra_spins <= 0:
-            return await call.answer("❌ Çevirme hakkınız kalmadı! Aşağıdaki butondan jetonla hak alabilirsiniz.", show_alert=True)
+            return await call.answer("❌ Çevirme hakkınız kalmadı! Aşağıdaki butondan hak alabilirsiniz.", show_alert=True)
             
         # Hakkı düş
         if is_free_spin:
@@ -210,12 +210,6 @@ async def spin_wheel(call: CallbackQuery, db: Pool):
     await asyncio.sleep(2.6)
     
     # Telegram Slot Makinesi Değer Haritalandırması (1-64):
-    # Değer 64 = 777 (Jackpot)
-    # Değer 1 = BAR BAR BAR, 22 = ÜZÜM ÜZÜM ÜZÜM, 43 = LİMON LİMON LİMON (3 Aynı)
-    # Her bir makara (dice_val - 1):
-    # reel1 = (dice_val - 1) & 3
-    # reel2 = ((dice_val - 1) >> 2) & 3
-    # reel3 = ((dice_val - 1) >> 4) & 3
     v = dice_val - 1
     r1 = v & 3
     r2 = (v >> 2) & 3
@@ -267,13 +261,30 @@ async def spin_wheel(call: CallbackQuery, db: Pool):
                 new_vip = now + timedelta(days=vip_win)
                 await conn.execute('UPDATE users SET vip_until = $1, vip_started_at = $3 WHERE user_id = $2', new_vip, user_id, now)
                 
-    bot_info = await call.bot.get_me()
-    profile_text = await get_profile_text(user_id, db, call.bot)
+        updated_user = await conn.fetchrow('SELECT extra_wheel_spins, last_wheel_spin, nsfw_photo_tokens, nsfw_video_tokens FROM users WHERE user_id = $1', user_id)
+        
+    rem_extra = updated_user['extra_wheel_spins'] or 0
+    can_free = (updated_user['last_wheel_spin'] != today)
+    rem_photo = updated_user['nsfw_photo_tokens'] or 0
+    rem_video = updated_user['nsfw_video_tokens'] or 0
+    
+    from aiogram.utils.keyboard import InlineKeyboardBuilder
+    from aiogram.types import InlineKeyboardButton
+    
+    builder = InlineKeyboardBuilder()
+    if can_free or rem_extra > 0:
+        btn_text = "🎰 Tekrar Çevir (Ücretsiz)" if can_free else f"🎰 Tekrar Çevir ({rem_extra} Hak)"
+        builder.row(InlineKeyboardButton(text=btn_text, callback_data="wheel_spin"))
+    builder.row(InlineKeyboardButton(text="🛒 Mağazadan Çevirme Hakkı Al", callback_data="wheel_buy_spin_stars"))
+    builder.row(InlineKeyboardButton(text="🔙 Ana Menü", callback_data="menu_main"))
+    
+    spin_status_text = f"<b>{rem_extra} Adet</b>" if not can_free else f"<b>1 Ücretsiz + {rem_extra} Ekstra</b>"
     
     result_text = (
-        f"🎰 <b>SLOT SONUCU:</b>\n\n"
+        f"🎰 <b>ŞANS ÇARKI SONUCU</b> 🎰\n\n"
         f"{reward_desc}\n\n"
-        f"{profile_text}"
+        f"🎟️ <b>Kalan Çevirme Hakkınız:</b> {spin_status_text}\n"
+        f"🪙 <b>Güncel Bakiyeniz:</b> {rem_photo} Fotoğraf | {rem_video} Video"
     )
     
-    await call.message.answer(result_text, reply_markup=get_main_menu(user_id, bot_info.username), parse_mode="HTML")
+    await call.message.answer(result_text, reply_markup=builder.as_markup(), parse_mode="HTML")

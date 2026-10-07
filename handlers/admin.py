@@ -53,7 +53,8 @@ async def cmd_admin_help(message: Message, db: Pool):
             "<code>/mod [ID]</code> - Kullanıcıyı moderatör yapar.\n"
             "<code>/unmod [ID]</code> - Kullanıcının moderatörlüğünü alır.\n\n"
             "🔸 <b>Ödül & Satış İşlemleri (Sadece Admin)</b>\n"
-            "<code>/jeton [ID] [photo|video] [Miktar]</code> - Kullanıcıya jeton ekler.\n"
+            "<code>/jeton [ID] [photo|video|spin] [Miktar]</code> - Kullanıcıya jeton veya spin ekler.\n"
+            "<code>/spin [ID] [Miktar]</code> - Kullanıcıya Şans Çarkı (spin) hakkı tanımlar.\n"
             "<code>/vip [ID] [Gün]</code> - Kullanıcıya VIP üyelik verir.\n"
             "<code>/unvip [ID]</code> - Kullanıcının VIP üyeliğini alır.\n"
             "<code>/createcode [Kod] [Sınır] [P] [V] [VIP]</code> - Promosyon kodu üretir.\n\n"
@@ -97,25 +98,78 @@ async def cmd_jeton(message: Message, db: Pool):
     rest_args = args[2:] if (len(args) > 1 and args[1].isdigit() and int(args[1]) == target_id) else args[1:]
     
     if not target_id or len(rest_args) < 2:
-        return await message.answer("Kullanım: /jeton [Kullanıcı_ID] [photo|video] [Miktar]\nÖrnek: /jeton 12345678 photo 10")
+        return await message.answer("Kullanım: /jeton [Kullanıcı_ID] [photo|video|spin] [Miktar]\nÖrnek: /jeton 12345678 photo 10\nÖrnek: /jeton 12345678 spin 5")
     
     try:
-        token_type = rest_args[0]
+        token_type = rest_args[0].lower()
         amount = int(rest_args[1])
     except ValueError:
         return await message.answer("Lütfen geçerli değerler girin.")
         
-    if token_type not in ["photo", "video"]:
-        return await message.answer("Jeton türü 'photo' veya 'video' olmalıdır.")
+    if token_type not in ["photo", "video", "spin"]:
+        return await message.answer("Tür 'photo', 'video' veya 'spin' olmalıdır.")
     
+    if token_type == "spin":
+        async with db.acquire() as conn:
+            user = await conn.fetchrow('SELECT user_id FROM users WHERE user_id = $1', target_id)
+            if not user:
+                return await message.answer("Kullanıcı veritabanında bulunamadı.")
+            await conn.execute('UPDATE users SET extra_wheel_spins = COALESCE(extra_wheel_spins, 0) + $1 WHERE user_id = $2', amount, target_id)
+            await conn.execute('INSERT INTO transaction_logs (user_id, action_type, amount, description) VALUES ($1, $2, $3, $4)', target_id, 'ADMIN_GRANT', amount, 'Admin tarafından spin hakkı tanımlandı')
+        await message.answer(f"🎰 {target_id} ID'li kullanıcıya <b>+{amount} adet</b> Şans Çarkı (Spin) hakkı tanımlandı.", parse_mode="HTML")
+        try:
+            await message.bot.send_message(target_id, f"🎰 Yönetici tarafından hesabınıza <b>+{amount} adet Şans Çarkı çevirme hakkı</b> tanımlandı! Ana menüden Şans Çarkı'na girerek çarkı çevirebilirsiniz.", parse_mode="HTML")
+        except Exception:
+            pass
+        return
+
     col = f"nsfw_{token_type}_tokens"
     async with db.acquire() as conn:
         try:
+            user = await conn.fetchrow('SELECT user_id FROM users WHERE user_id = $1', target_id)
+            if not user:
+                return await message.answer("Kullanıcı veritabanında bulunamadı.")
             await conn.execute(f'UPDATE users SET {col} = {col} + $1 WHERE user_id = $2', amount, target_id)
+            await conn.execute('INSERT INTO transaction_logs (user_id, action_type, amount, description) VALUES ($1, $2, $3, $4)', target_id, 'ADMIN_GRANT', amount, f'Admin tarafından {token_type} jetonu eklendi')
         except Exception as e:
             return await message.answer(f"Hata: {e}")
     
     await message.answer(f"✅ {target_id} ID'li kullanıcıya {amount} adet {token_type} jetonu verildi.")
+    try:
+        type_tr = "Fotoğraf" if token_type == "photo" else "Video"
+        await message.bot.send_message(target_id, f"🎁 Yönetici tarafından hesabınıza <b>+{amount} adet {type_tr} Jetonu</b> tanımlandı!", parse_mode="HTML")
+    except Exception:
+        pass
+
+@router.message(Command("spin"))
+async def cmd_spin(message: Message, db: Pool):
+    if not is_owner(message): return
+    args = message.text.split()
+    target_id = extract_target_id(message, args)
+    
+    rest_args = args[2:] if (len(args) > 1 and args[1].isdigit() and int(args[1]) == target_id) else args[1:]
+    
+    if not target_id or len(rest_args) < 1:
+        return await message.answer("Kullanım: /spin [Kullanıcı_ID] [Miktar]\nÖrnek: /spin 12345678 5\n(Veya bir kullanıcının mesajına yanıt vererek: /spin 5)")
+        
+    try:
+        amount = int(rest_args[0])
+    except ValueError:
+        return await message.answer("Miktar bir tam sayı olmalıdır.")
+        
+    async with db.acquire() as conn:
+        user = await conn.fetchrow('SELECT user_id FROM users WHERE user_id = $1', target_id)
+        if not user:
+            return await message.answer("Kullanıcı veritabanında bulunamadı.")
+            
+        await conn.execute('UPDATE users SET extra_wheel_spins = COALESCE(extra_wheel_spins, 0) + $1 WHERE user_id = $2', amount, target_id)
+        await conn.execute('INSERT INTO transaction_logs (user_id, action_type, amount, description) VALUES ($1, $2, $3, $4)', target_id, 'ADMIN_GRANT', amount, 'Admin tarafından spin hakkı tanımlandı')
+        
+    await message.answer(f"🎰 {target_id} ID'li kullanıcıya <b>+{amount} adet</b> Şans Çarkı (Spin) hakkı tanımlandı.", parse_mode="HTML")
+    try:
+        await message.bot.send_message(target_id, f"🎰 Yönetici tarafından hesabınıza <b>+{amount} adet Şans Çarkı çevirme hakkı</b> tanımlandı! Ana menüden Şans Çarkı'na girerek çarkı çevirebilirsiniz.", parse_mode="HTML")
+    except Exception:
+        pass
 
 @router.message(Command("vip"))
 async def cmd_vip(message: Message, db: Pool):
@@ -431,6 +485,7 @@ async def cmd_incele(message: Message, db: Pool):
         f"<b>Uyarı Sayısı:</b> {user['warnings']}/3\n"
         f"<b>VIP Durumu:</b> {vip_status}\n\n"
         f"<b>Jetonları:</b> {user['nsfw_photo_tokens']} Foto, {user['nsfw_video_tokens']} Video\n"
+        f"<b>🎰 Çark (Spin) Hakkı:</b> {user['extra_wheel_spins'] or 0}\n"
         f"<b>Davet Ettiği Kişi:</b> {user['referral_count']}\n"
         f"<b>Toplam İçerik Yüklemesi:</b> {uploads}\n"
         f"<b>Güven Skoru:</b> {user['trust_score'] if user['trust_score'] is not None else 0}\n"
