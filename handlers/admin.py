@@ -456,6 +456,58 @@ async def cmd_incele(message: Message, db: Pool):
             
     await message.answer(text + tx_text, parse_mode="HTML")
 
+async def _run_broadcast(bot, status_msg: Message, users: list, announcement_text: str):
+    import asyncio
+    import time
+    from aiogram.exceptions import TelegramRetryAfter
+    
+    total = len(users)
+    success = 0
+    failed = 0
+    last_update_time = time.time()
+    
+    for i, u in enumerate(users, 1):
+        try:
+            await bot.send_message(u['user_id'], announcement_text, parse_mode="HTML")
+            success += 1
+        except TelegramRetryAfter as e:
+            await asyncio.sleep(e.retry_after)
+            try:
+                await bot.send_message(u['user_id'], announcement_text, parse_mode="HTML")
+                success += 1
+            except Exception:
+                failed += 1
+        except Exception:
+            failed += 1
+            
+        await asyncio.sleep(0.04)
+        
+        current_time = time.time()
+        if i % 25 == 0 or (current_time - last_update_time) > 4:
+            percent = int((i / total) * 100) if total > 0 else 100
+            try:
+                await status_msg.edit_text(
+                    f"📢 <b>Duyuru Gönderiliyor...</b>\n\n"
+                    f"📊 <b>İlerleme:</b> %{percent} ({i}/{total})\n"
+                    f"✅ Başarılı: {success}\n"
+                    f"❌ Başarısız: {failed}",
+                    parse_mode="HTML"
+                )
+                last_update_time = current_time
+            except Exception:
+                pass
+                
+    try:
+        await status_msg.edit_text(
+            f"✅ <b>Duyuru Başarıyla Tamamlandı!</b>\n\n"
+            f"👥 Toplam Kullanıcı: {total}\n"
+            f"✅ Başarılı Gönderim: {success}\n"
+            f"❌ Başarısız (Botu Engelleyenler/Hata): {failed}",
+            parse_mode="HTML"
+        )
+    except Exception:
+        pass
+
 @router.message(Command("duyuru"))
 async def cmd_duyuru(message: Message, db: Pool):
     if not await is_mod_or_owner(message, db): return
@@ -465,31 +517,10 @@ async def cmd_duyuru(message: Message, db: Pool):
         return await message.answer("Kullanım: /duyuru [Mesajınız]\nHTML etiketleri kullanabilirsiniz.")
         
     announcement_text = args[1]
-    status_msg = await message.answer("📢 Duyuru gönderimi başlatıldı. Lütfen bitene kadar bekleyin...")
+    status_msg = await message.answer("📢 <b>Duyuru işlemi arka planda başlatıldı.</b>\nİlerleme durumu bu mesaj üzerinden canlı güncellenecektir...", parse_mode="HTML")
     
     async with db.acquire() as conn:
         users = await conn.fetch('SELECT user_id FROM users')
         
     import asyncio
-    from aiogram.exceptions import TelegramRetryAfter
-    
-    success = 0
-    failed = 0
-    
-    for u in users:
-        try:
-            await message.bot.send_message(u['user_id'], announcement_text, parse_mode="HTML")
-            success += 1
-        except TelegramRetryAfter as e:
-            await asyncio.sleep(e.retry_after)
-            try:
-                await message.bot.send_message(u['user_id'], announcement_text, parse_mode="HTML")
-                success += 1
-            except:
-                failed += 1
-        except Exception:
-            failed += 1
-            
-        await asyncio.sleep(0.05)
-        
-    await status_msg.edit_text(f"✅ <b>Duyuru Tamamlandı!</b>\n\nBaşarılı: {success}\nBaşarısız (Botu engelleyenler): {failed}", parse_mode="HTML")
+    asyncio.create_task(_run_broadcast(message.bot, status_msg, users, announcement_text))

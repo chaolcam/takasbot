@@ -61,7 +61,7 @@ class ForceSubMiddleware(BaseMiddleware):
                         if event.text and event.text.startswith("/destek"):
                             allow = True
                         else:
-                            has_ticket = await conn.fetchval('SELECT thread_id FROM tickets WHERE user_id = $1', user_id)
+                            has_ticket = await conn.fetchval('SELECT thread_id FROM tickets WHERE user_id = $1 AND is_closed = FALSE', user_id)
                             if has_ticket:
                                 allow = True
                             else:

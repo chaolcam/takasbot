@@ -30,32 +30,33 @@ async def cmd_start(message: Message, db: Pool):
                 await conn.execute('''
                     UPDATE users SET 
                         nsfw_photo_tokens = COALESCE(nsfw_photo_tokens,0) + 2,
-                        nsfw_video_tokens = COALESCE(nsfw_video_tokens,0) + 4,
+                        nsfw_video_tokens = COALESCE(nsfw_video_tokens,0) + 2,
                         referral_count = COALESCE(referral_count,0) + 1 
                     WHERE user_id = $1
                 ''', referrer_id)
-                ref_user = await conn.fetchrow('SELECT referral_count, vip_until FROM users WHERE user_id = $1', referrer_id)
+                ref_user = await conn.fetchrow('SELECT referral_count, rewarded_ref_spins, vip_until FROM users WHERE user_id = $1', referrer_id)
                 
                 try:
-                    await message.bot.send_message(referrer_id, f"🎉 Davet ettiğin bir kullanıcı ({first_name}) bota katıldı! Toplam <b>6 Jeton</b> (2 Fotoğraf, 4 Video) kazandın.", parse_mode="HTML")
+                    await message.bot.send_message(referrer_id, f"🎉 Davet ettiğin bir kullanıcı ({first_name}) bota katıldı! Toplam <b>4 Jeton</b> (2 Fotoğraf, 2 Video) kazandın.", parse_mode="HTML")
                 except:
                     pass
                     
-                if ref_user and ref_user['referral_count'] > 0 and ref_user['referral_count'] % 10 == 0:
-                    current_vip = ref_user['vip_until']
-                    from datetime import datetime, timedelta
-                    now = datetime.now()
-                    if current_vip and current_vip > now:
-                        new_vip = current_vip + timedelta(days=1)
-                        await conn.execute('UPDATE users SET vip_until = $1 WHERE user_id = $2', new_vip, referrer_id)
-                    else:
-                        new_vip = now + timedelta(days=1)
-                        await conn.execute('UPDATE users SET vip_until = $1, vip_started_at = $3 WHERE user_id = $2', new_vip, referrer_id, now)
-                        
-                    try:
-                        await message.bot.send_message(referrer_id, f"🎊 <b>Tebrikler!</b> Toplam {ref_user['referral_count']} davete ulaştığın için <b>1 GÜNLÜK VIP ÜYELİK</b> kazandın!", parse_mode="HTML")
-                    except:
-                        pass
+                if ref_user:
+                    curr_refs = ref_user['referral_count'] or 0
+                    prev_rewarded = ref_user['rewarded_ref_spins'] or 0
+                    eligible_spins = curr_refs // 3
+                    new_spins = eligible_spins - prev_rewarded
+                    if new_spins > 0:
+                        await conn.execute('''
+                            UPDATE users 
+                            SET extra_wheel_spins = COALESCE(extra_wheel_spins, 0) + $1,
+                                rewarded_ref_spins = $2
+                            WHERE user_id = $3
+                        ''', new_spins, eligible_spins, referrer_id)
+                        try:
+                            await message.bot.send_message(referrer_id, f"🎰 <b>Tebrikler!</b> Toplam {curr_refs} davete ulaştığın için <b>+{new_spins} Adet Şans Çarkı (Jackpot) Çevirme Hakkı</b> kazandın!", parse_mode="HTML")
+                        except:
+                            pass
         
     from utils import get_profile_text
     welcome_text = await get_profile_text(user_id, db, message.bot)
@@ -64,12 +65,10 @@ async def cmd_start(message: Message, db: Pool):
 
 @router.callback_query(F.data.startswith("check_sub"))
 async def check_sub_callback(call: CallbackQuery, db: Pool):
-    # Eğer bu handler çalışıyorsa middleware'den (üye kontrolünden) başarıyla geçmiş demektir.
     try:
         await call.message.delete()
     except: pass
     
-    # Check if there is a referrer ID in the callback data
     parts = call.data.split("_")
     referrer_id = None
     if len(parts) > 2 and parts[2].isdigit():
@@ -79,43 +78,37 @@ async def check_sub_callback(call: CallbackQuery, db: Pool):
     
     if referrer_id and referrer_id != user_id:
         async with db.acquire() as conn:
-            # Sadece kullanıcı DB'de yeni oluşturulduysa (veya hiç referans bonusu almadıysa)
-            # Ama middleware'de auto-insert olduğu için referral_count null/0 olabilir vs kontrolü yapalım
-            # Yada basitçe kullanıcının ilk kaydıysa diye bakabilirdik.
-            # Şimdilik direkt veriyoruz, çünkü buraya sadece ForceSub'dan yeni geçenler düşüyor
-            # Ve force_sub_menu'deki cb_data'da sadece ilk '/start 123' atıldığında ref_id oluyor.
-            
-            # Daha güvenli olması için kullanıcının ref_by sütunu eklenebilir ama şu an basit tutalım.
             await conn.execute('''
                 UPDATE users SET 
                     nsfw_photo_tokens = COALESCE(nsfw_photo_tokens,0) + 2,
-                    nsfw_video_tokens = COALESCE(nsfw_video_tokens,0) + 4,
+                    nsfw_video_tokens = COALESCE(nsfw_video_tokens,0) + 2,
                     referral_count = COALESCE(referral_count,0) + 1 
                 WHERE user_id = $1
             ''', referrer_id)
             
-            ref_user = await conn.fetchrow('SELECT referral_count, vip_until FROM users WHERE user_id = $1', referrer_id)
+            ref_user = await conn.fetchrow('SELECT referral_count, rewarded_ref_spins, vip_until FROM users WHERE user_id = $1', referrer_id)
             
             try:
-                await call.bot.send_message(referrer_id, f"🎉 Davet ettiğin bir kullanıcı ({call.from_user.first_name}) kanallara katıldı! Toplam <b>6 Jeton</b> (2 Fotoğraf, 4 Video) kazandın.", parse_mode="HTML")
+                await call.bot.send_message(referrer_id, f"🎉 Davet ettiğin bir kullanıcı ({call.from_user.first_name}) kanallara katıldı! Toplam <b>4 Jeton</b> (2 Fotoğraf, 2 Video) kazandın.", parse_mode="HTML")
             except:
                 pass
                 
-            if ref_user and ref_user['referral_count'] > 0 and ref_user['referral_count'] % 10 == 0:
-                current_vip = ref_user['vip_until']
-                from datetime import datetime, timedelta
-                now = datetime.now()
-                if current_vip and current_vip > now:
-                    new_vip = current_vip + timedelta(days=1)
-                    await conn.execute('UPDATE users SET vip_until = $1 WHERE user_id = $2', new_vip, referrer_id)
-                else:
-                    new_vip = now + timedelta(days=1)
-                    await conn.execute('UPDATE users SET vip_until = $1, vip_started_at = $3 WHERE user_id = $2', new_vip, referrer_id, now)
-                    
-                try:
-                    await call.bot.send_message(referrer_id, f"🎊 <b>Tebrikler!</b> Toplam {ref_user['referral_count']} davete ulaştığın için <b>1 GÜNLÜK VIP ÜYELİK</b> kazandın!", parse_mode="HTML")
-                except:
-                    pass
+            if ref_user:
+                curr_refs = ref_user['referral_count'] or 0
+                prev_rewarded = ref_user['rewarded_ref_spins'] or 0
+                eligible_spins = curr_refs // 3
+                new_spins = eligible_spins - prev_rewarded
+                if new_spins > 0:
+                    await conn.execute('''
+                        UPDATE users 
+                        SET extra_wheel_spins = COALESCE(extra_wheel_spins, 0) + $1,
+                            rewarded_ref_spins = $2
+                        WHERE user_id = $3
+                    ''', new_spins, eligible_spins, referrer_id)
+                    try:
+                        await call.bot.send_message(referrer_id, f"🎰 <b>Tebrikler!</b> Toplam {curr_refs} davete ulaştığın için <b>+{new_spins} Adet Şans Çarkı (Jackpot) Çevirme Hakkı</b> kazandın!", parse_mode="HTML")
+                    except:
+                        pass
     
     from utils import get_profile_text
     welcome_text = await get_profile_text(call.from_user.id, db, call.bot)
@@ -190,8 +183,8 @@ async def cmd_ref(message: Message, db: Pool):
         f"Davet Ettiğin Kişi Sayısı: <b>{user['referral_count']}</b>\n\n"
         "🔗 <b>Davet Linkin:</b>\n"
         f"<code>https://t.me/{bot_info.username}?start={user_id}</code>\n\n"
-        "<i>Bu linkle bota katılan her kişi için <b>6 Jeton (2 Foto, 4 Video)</b> kazanırsın!</i>\n"
-        "<i>Ayrıca her 10 davette 1 Günlük VIP kazanırsın!</i>"
+        "<i>Bu linkle bota katılan her kişi için <b>4 Jeton (2 Foto, 2 Video)</b> kazanırsın!</i>\n"
+        "<i>Ayrıca her 3 davette <b>1 Şans Çarkı (Jackpot) Çevirme Hakkı</b> kazanırsın!</i>"
     )
     
     from keyboards.inline import get_ref_menu

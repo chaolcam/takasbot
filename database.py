@@ -106,12 +106,33 @@ async def init_db(pool):
             'ALTER TABLE users ADD COLUMN last_vip_pull_day INTEGER DEFAULT -1;',
             'ALTER TABLE users ADD COLUMN last_free_pull_day INTEGER DEFAULT -1;',
             'ALTER TABLE users ADD COLUMN nsfw_photo_points INTEGER DEFAULT 0;',
-            'ALTER TABLE users ADD COLUMN nsfw_video_points INTEGER DEFAULT 0;'
+            'ALTER TABLE users ADD COLUMN nsfw_video_points INTEGER DEFAULT 0;',
+            'ALTER TABLE users ADD COLUMN last_daily_claim DATE;',
+            'ALTER TABLE users ADD COLUMN daily_streak INTEGER DEFAULT 0;',
+            'ALTER TABLE users ADD COLUMN last_wheel_spin DATE;',
+            'ALTER TABLE users ADD COLUMN extra_wheel_spins INTEGER DEFAULT 0;',
+            'ALTER TABLE users ADD COLUMN rewarded_ref_spins INTEGER DEFAULT 0;',
+            'ALTER TABLE media_hashes ADD COLUMN likes INTEGER DEFAULT 0;',
+            'ALTER TABLE media_hashes ADD COLUMN dislikes INTEGER DEFAULT 0;',
+            'ALTER TABLE media_hashes ADD COLUMN rewarded_likes INTEGER DEFAULT 0;'
         ]:
             try:
                 await conn.execute(col_query)
             except Exception:
                 pass
+
+        # Geçmiş referanslara geriye dönük Jackpot haklarını tanımla (Her 3 ref = 1 hak)
+        try:
+            res = await conn.execute('''
+                UPDATE users 
+                SET extra_wheel_spins = COALESCE(extra_wheel_spins, 0) + ((COALESCE(referral_count, 0) / 3) - COALESCE(rewarded_ref_spins, 0)),
+                    rewarded_ref_spins = (COALESCE(referral_count, 0) / 3)
+                WHERE COALESCE(referral_count, 0) >= 3 
+                  AND (COALESCE(referral_count, 0) / 3) > COALESCE(rewarded_ref_spins, 0)
+            ''')
+            logger.info(f"Referans geçmişi Jackpot senkronizasyonu: {res}")
+        except Exception as e:
+            logger.error(f"Geçmiş referans jackpot hakkı tanımlama hatası: {e}")
 
         await conn.execute('''
             CREATE TABLE IF NOT EXISTS vip_media_hashes (
@@ -128,10 +149,9 @@ async def init_db(pool):
         except asyncpg.exceptions.DuplicateColumnError:
             pass
             
-        # Onay Bekleyen İçerikler Tablosu (Güven Puanı < 5 olanlar için)
-        await conn.execute('DROP TABLE IF EXISTS pending_media;')
+        # Onay Bekleyen İçerikler Tablosu
         await conn.execute('''
-            CREATE TABLE pending_media (
+            CREATE TABLE IF NOT EXISTS pending_media (
                 id SERIAL PRIMARY KEY,
                 file_hash TEXT,
                 file_id TEXT,
@@ -181,7 +201,36 @@ async def init_db(pool):
         await conn.execute('''
             CREATE TABLE IF NOT EXISTS tickets (
                 user_id BIGINT PRIMARY KEY,
-                thread_id BIGINT NOT NULL
+                thread_id BIGINT NOT NULL,
+                is_closed BOOLEAN DEFAULT FALSE,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        ''')
+        try:
+            await conn.execute('ALTER TABLE tickets ADD COLUMN is_closed BOOLEAN DEFAULT FALSE;')
+        except Exception:
+            pass
+            
+        # Kategori Konu Başlıkları (Forum Topics) Tablosu
+        await conn.execute('''
+            CREATE TABLE IF NOT EXISTS category_topics (
+                id SERIAL PRIMARY KEY,
+                category TEXT UNIQUE NOT NULL,
+                main_category TEXT DEFAULT 'nsfw',
+                thread_id BIGINT NOT NULL,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        ''')
+        
+        # Medya Beğeni/Beğenmeme (Reactions) Tablosu
+        await conn.execute('''
+            CREATE TABLE IF NOT EXISTS media_reactions (
+                id SERIAL PRIMARY KEY,
+                user_id BIGINT NOT NULL,
+                message_id INTEGER NOT NULL,
+                reaction_type VARCHAR(10) NOT NULL,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE (user_id, message_id)
             )
         ''')
         

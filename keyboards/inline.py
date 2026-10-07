@@ -39,26 +39,52 @@ def get_main_menu(user_id: int = 0, bot_username: str = ""):
     # 2. Satır: VIP İçerik Al
     builder.row(InlineKeyboardButton(text="👑 VIP İçerik Al", callback_data="menu_vip_download"))
     
-    # 3. Satır: Mağaza / Referans
+    # 3. Satır: Günlük Ödül / Şans Çarkı
+    builder.row(
+        InlineKeyboardButton(text="🎁 Günlük Ödül", callback_data="menu_daily_claim"),
+        InlineKeyboardButton(text="🎰 Şans Çarkı", callback_data="menu_wheel")
+    )
+    
+    # 4. Satır: Mağaza / Referans
     builder.row(
         InlineKeyboardButton(text="💳 Mağaza", callback_data="store_main"),
         InlineKeyboardButton(text="👥 Referans", callback_data="menu_ref")
     )
     
-    # 4. Satır: Destek (Bizimle İletişime Geç)
+    # 5. Satır: Destek (Bizimle İletişime Geç)
     builder.row(InlineKeyboardButton(text="🎧 Bizimle İletişime Geç", callback_data="menu_support"))
     
-    # 5. Satır (Sadece Admin)
+    # 6. Satır (Sadece Admin)
     if is_admin:
         builder.row(InlineKeyboardButton(text="🛠️ VIP Havuza Yükle", callback_data="admin_vip_upload"))
         
+    return builder.as_markup()
+
+def get_wheel_menu(can_spin_free: bool = True, extra_spins: int = 0):
+    builder = InlineKeyboardBuilder()
+    if can_spin_free or extra_spins > 0:
+        btn_text = "🎰 Ücretsiz Çevir" if can_spin_free else f"🎰 Çevir ({extra_spins} Hak)"
+        builder.row(InlineKeyboardButton(text=btn_text, callback_data="wheel_spin"))
+    builder.row(InlineKeyboardButton(text="🛒 Mağazadan Çevirme Hakkı Al", callback_data="wheel_buy_spin_stars"))
+    builder.row(InlineKeyboardButton(text="🔙 Ana Menü", callback_data="menu_main"))
     return builder.as_markup()
 
 def get_store_main_menu():
     builder = InlineKeyboardBuilder()
     builder.add(InlineKeyboardButton(text="🪙 Jeton Satın Al", callback_data="store_tokens"))
     builder.add(InlineKeyboardButton(text="👑 VIP Satın Al", callback_data="store_vip"))
+    builder.add(InlineKeyboardButton(text="🎰 Çevirme Hakkı Satın Al", callback_data="store_spins"))
     builder.add(InlineKeyboardButton(text="🔙 Ana Menü", callback_data="menu_main"))
+    builder.adjust(1)
+    return builder.as_markup()
+
+def get_store_spins_menu():
+    builder = InlineKeyboardBuilder()
+    builder.add(InlineKeyboardButton(text="🎰 1 Çevirme - 10 ⭐️", callback_data="buy_spin_1_10"))
+    builder.add(InlineKeyboardButton(text="🎰 5 Çevirme - 45 ⭐️", callback_data="buy_spin_5_45"))
+    builder.add(InlineKeyboardButton(text="🎰 10 Çevirme - 90 ⭐️", callback_data="buy_spin_10_90"))
+    builder.add(InlineKeyboardButton(text="🎰 20 Çevirme - 170 ⭐️", callback_data="buy_spin_20_170"))
+    builder.add(InlineKeyboardButton(text="🔙 Geri", callback_data="store_main"))
     builder.adjust(1)
     return builder.as_markup()
 
@@ -163,10 +189,13 @@ def get_download_success_menu(category: str):
 
 def get_report_menu(message_id: int, can_save_content: bool = True):
     builder = InlineKeyboardBuilder()
-    builder.add(InlineKeyboardButton(text="👎 Şikayet Et", callback_data=f"report_{message_id}"))
+    builder.row(
+        InlineKeyboardButton(text="👍", callback_data=f"like_{message_id}"),
+        InlineKeyboardButton(text="👎", callback_data=f"dislike_{message_id}")
+    )
+    builder.row(InlineKeyboardButton(text="⚠️ Şikayet Et", callback_data=f"report_{message_id}"))
     if not can_save_content:
-        builder.add(InlineKeyboardButton(text="👑 VIP Ol (Kaydetmeyi Aç)", callback_data="buy_vip_from_media"))
-    builder.adjust(1)
+        builder.row(InlineKeyboardButton(text="👑 VIP Ol (Kaydetmeyi Aç)", callback_data="buy_vip_from_media"))
     return builder.as_markup()
 
 def get_report_reasons_menu(message_id: int):

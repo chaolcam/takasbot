@@ -4,7 +4,18 @@ from aiogram import Bot, Dispatcher
 from aiogram.enums import ParseMode
 from aiogram.client.default import DefaultBotProperties
 import config
-from handlers import user_router, menu_router, admin_router, store_router, vip_router, topic_router
+from handlers import (
+    user_router, 
+    menu_router, 
+    upload_router, 
+    download_router, 
+    moderation_router, 
+    admin_router, 
+    store_router, 
+    vip_router, 
+    topic_router, 
+    ticket_router
+)
 import database
 
 # Loglama ayarları
@@ -43,10 +54,11 @@ async def main():
     dp.include_router(user_router)
     dp.include_router(store_router)
     dp.include_router(vip_router)
+    dp.include_router(upload_router)
+    dp.include_router(download_router)
+    dp.include_router(moderation_router)
     dp.include_router(menu_router)
     dp.include_router(topic_router)
-    
-    from handlers import ticket_router
     dp.include_router(ticket_router)
 
     logger.info("Bot başlatılıyor...")

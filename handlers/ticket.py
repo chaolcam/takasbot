@@ -75,7 +75,7 @@ async def process_support_message(message: Message, state: FSMContext, db: Pool)
         
     async with db.acquire() as conn:
         # Check if user already has an open ticket
-        existing = await conn.fetchrow('SELECT thread_id FROM tickets WHERE user_id = $1', user_id)
+        existing = await conn.fetchrow('SELECT thread_id, is_closed FROM tickets WHERE user_id = $1', user_id)
         
         if existing:
             thread_id = existing['thread_id']
@@ -86,6 +86,9 @@ async def process_support_message(message: Message, state: FSMContext, db: Pool)
                 except Exception:
                     pass # Already open or no permissions
                     
+                # Mark as open again
+                await conn.execute('UPDATE tickets SET is_closed = FALSE WHERE user_id = $1', user_id)
+                
                 # Forward the message to the existing topic
                 await message.bot.send_message(
                     chat_id=config.SUPPORT_GROUP_ID,
@@ -107,7 +110,11 @@ async def process_support_message(message: Message, state: FSMContext, db: Pool)
                 thread_id = topic.message_thread_id
                 
                 # Save to DB
-                await conn.execute('INSERT INTO tickets (user_id, thread_id) VALUES ($1, $2)', user_id, thread_id)
+                await conn.execute('''
+                    INSERT INTO tickets (user_id, thread_id, is_closed) 
+                    VALUES ($1, $2, FALSE)
+                    ON CONFLICT (user_id) DO UPDATE SET thread_id = $2, is_closed = FALSE
+                ''', user_id, thread_id)
                 
                 # Send the first message
                 await message.bot.send_message(
@@ -132,6 +139,7 @@ async def admin_reply_to_ticket(message: Message, db: Pool):
         async with db.acquire() as conn:
             ticket = await conn.fetchrow('SELECT user_id FROM tickets WHERE thread_id = $1', message.message_thread_id)
             if ticket:
+                await conn.execute('UPDATE tickets SET is_closed = TRUE WHERE thread_id = $1', message.message_thread_id)
                 # Notify user
                 try:
                     await message.bot.send_message(ticket['user_id'], "✅ <b>Destek talebiniz çözümlenmiş ve kapatılmıştır.</b>", parse_mode="HTML")
@@ -141,10 +149,10 @@ async def admin_reply_to_ticket(message: Message, db: Pool):
                 # Close the forum topic
                 try:
                     await message.bot.close_forum_topic(chat_id=config.SUPPORT_GROUP_ID, message_thread_id=message.message_thread_id)
-                    await message.answer("✅ Destek talebi başarıyla kapatıldı. (Kullanıcı tekrar yazarsa bu konu otomatik açılır)")
+                    await message.answer("✅ Destek talebi başarıyla kapatıldı.")
                 except Exception as e:
                     print(f"Topic close error: {e}")
-                    await message.answer("✅ Kullanıcıya bilgi verildi. (Konu kapatılamadı, yetkileri kontrol edin)")
+                    await message.answer("✅ Kullanıcıya bilgi verildi ve bilet kapatıldı. (Forum konusu kapatılamadı, yetkileri kontrol edin)")
             else:
                 await message.answer("⚠️ Bu konuya ait bir kayıt bulunamadı.")
         return
@@ -169,27 +177,38 @@ async def admin_reply_to_ticket(message: Message, db: Pool):
                 await message.answer(f"⚠️ Kullanıcıya mesaj iletilemedi. Belki botu engellemiştir. Hata: {e}")
 
 @router.message(F.chat.type == "private")
-async def handle_user_reply_to_ticket(message: Message, db: Pool):
+async def handle_user_reply_to_ticket(message: Message, state: FSMContext, db: Pool):
+    # Komutları yok say (başka handler'lar işlesin)
+    if message.text and message.text.startswith("/"):
+        return
+        
+    # Eğer kullanıcı aktif bir FSM durumundaysa araya girme
+    current_state = await state.get_state()
+    if current_state is not None:
+        return
+
     user_id = message.from_user.id
     async with db.acquire() as conn:
-        existing = await conn.fetchrow('SELECT thread_id FROM tickets WHERE user_id = $1', user_id)
-        if existing:
-            thread_id = existing['thread_id']
-            try:
-                if message.text:
-                    await message.bot.send_message(
-                        chat_id=config.SUPPORT_GROUP_ID,
-                        message_thread_id=thread_id,
-                        text=f"👤 <b>Kullanıcı Yanıtı:</b>\n{message.text}",
-                        parse_mode="HTML"
-                    )
-                else:
-                    await message.bot.copy_message(
-                        chat_id=config.SUPPORT_GROUP_ID,
-                        from_chat_id=message.chat.id,
-                        message_id=message.message_id,
-                        message_thread_id=thread_id
-                    )
-                await message.answer("✅ Yanıtınız destek ekibine iletildi.")
-            except Exception as e:
-                print(f"Ticket reply error: {e}")
+        existing = await conn.fetchrow('SELECT thread_id FROM tickets WHERE user_id = $1 AND is_closed = FALSE', user_id)
+        if not existing:
+            return
+            
+        thread_id = existing['thread_id']
+        try:
+            if message.text:
+                await message.bot.send_message(
+                    chat_id=config.SUPPORT_GROUP_ID,
+                    message_thread_id=thread_id,
+                    text=f"👤 <b>Kullanıcı Yanıtı:</b>\n{message.text}",
+                    parse_mode="HTML"
+                )
+            else:
+                await message.bot.copy_message(
+                    chat_id=config.SUPPORT_GROUP_ID,
+                    from_chat_id=message.chat.id,
+                    message_id=message.message_id,
+                    message_thread_id=thread_id
+                )
+            await message.answer("✅ Yanıtınız destek ekibine iletildi.")
+        except Exception as e:
+            print(f"Ticket reply error: {e}")

@@ -4,7 +4,7 @@ from asyncpg import Pool
 import config
 from datetime import datetime, timedelta
 
-from keyboards.inline import get_store_main_menu, get_store_tokens_menu, get_store_packages_menu, get_store_vip_menu
+from keyboards.inline import get_store_main_menu, get_store_tokens_menu, get_store_packages_menu, get_store_vip_menu, get_store_spins_menu
 
 router = Router()
 
@@ -17,7 +17,36 @@ async def store_tokens(call: CallbackQuery):
     main_cat = "nsfw"
     await call.message.edit_text("🪙 <b>Jeton Satın Al</b>\n\nHangi tür jeton almak istiyorsunuz?", reply_markup=get_store_tokens_menu(main_cat), parse_mode="HTML")
 
+@router.callback_query(F.data == "store_spins")
+async def store_spins(call: CallbackQuery):
+    await call.message.edit_text(
+        "🎰 <b>Şans Çarkı (Jackpot) Çevirme Hakları</b>\n\n"
+        "Şansınızı deneyerek büyük ödüller, jetonlar ve VIP kazanabileceğiniz avantajlı paketler:\n\n"
+        "İstediğiniz paketi seçerek Yıldız ile anında satın alabilirsiniz:",
+        reply_markup=get_store_spins_menu(),
+        parse_mode="HTML"
+    )
 
+@router.callback_query(F.data.startswith("buy_spin_"))
+async def buy_spin_invoice(call: CallbackQuery):
+    parts = call.data.split("_")
+    amount = int(parts[2])
+    price_stars = int(parts[3])
+    
+    title = f"{amount} Adet Çevirme Hakkı"
+    description = f"Slot makinesinde şansınızı denemeniz için {amount} adet çevirme hakkı."
+    payload = f"spin_{amount}"
+    
+    await call.bot.send_invoice(
+        chat_id=call.message.chat.id,
+        title=title,
+        description=description,
+        payload=payload,
+        provider_token="",
+        currency="XTR",
+        prices=[LabeledPrice(label=title, amount=price_stars)]
+    )
+    await call.answer()
 
 @router.callback_query(F.data.startswith("store_photo_"))
 async def store_photo(call: CallbackQuery):
@@ -31,11 +60,11 @@ async def store_video(call: CallbackQuery):
 
 @router.callback_query(F.data == "store_vip")
 async def store_vip(call: CallbackQuery):
-    await call.message.edit_text("👑 <b>VIP Satın Al</b>\n\nVIP üyeler, VIP havuzundan günde 5 özel içerik çekme hakkına sahiptir.\n\n🔓 <b>Ayrıca VIP üyeler bot üzerinden çektikleri TÜM içerikleri telefonlarına kaydedebilir ve başka sohbetlere iletebilirler!</b> (Normal üyelerde bu özellik kapalıdır)", reply_markup=get_store_vip_menu(), parse_mode="HTML")
+    await call.message.edit_text("👑 <b>VIP Satın Al</b>\n\nVIP üyeler, VIP özel arşivinden günde 5 özel içerik çekme hakkına sahiptir.\n\n🔓 <b>Ayrıca VIP üyeler bot üzerinden çektikleri TÜM içerikleri telefonlarına kaydedebilir ve başka sohbetlere iletebilirler!</b> (Normal üyelerde bu özellik kapalıdır)", reply_markup=get_store_vip_menu(), parse_mode="HTML")
 
 @router.callback_query(F.data == "buy_vip_from_media")
 async def buy_vip_from_media(call: CallbackQuery):
-    await call.message.answer("👑 <b>VIP Satın Al</b>\n\nVIP üyeler, VIP havuzundan günde 5 özel içerik çekme hakkına sahiptir.\n\n🔓 <b>Ayrıca VIP üyeler bot üzerinden çektikleri TÜM içerikleri telefonlarına kaydedebilir ve başka sohbetlere iletebilirler!</b> (Normal üyelerde bu özellik kapalıdır)", reply_markup=get_store_vip_menu(), parse_mode="HTML")
+    await call.message.answer("👑 <b>VIP Satın Al</b>\n\nVIP üyeler, VIP özel arşivinden günde 5 özel içerik çekme hakkına sahiptir.\n\n🔓 <b>Ayrıca VIP üyeler bot üzerinden çektikleri TÜM içerikleri telefonlarına kaydedebilir ve başka sohbetlere iletebilirler!</b> (Normal üyelerde bu özellik kapalıdır)", reply_markup=get_store_vip_menu(), parse_mode="HTML")
     await call.answer()
 
 @router.callback_query(F.data.startswith("buy_token_"))
@@ -121,6 +150,16 @@ async def on_successful_payment(message: Message, db: Pool):
             
             await message.answer(f"👑 <b>Ödemeniz başarıyla alındı!</b>\n{days} günlük VIP üyeliğiniz aktif edildi. VIP İçerik Al menüsünü hemen kullanmaya başlayabilirsiniz!", parse_mode="HTML")
             
+        elif payload.startswith("spin_"):
+            spin_count = int(payload.split("_")[1])
+            await conn.execute('''
+                UPDATE users 
+                SET extra_wheel_spins = COALESCE(extra_wheel_spins, 0) + $1, 
+                    total_stars_spent = total_stars_spent + $2 
+                WHERE user_id = $3
+            ''', spin_count, message.successful_payment.total_amount, user_id)
+            await message.answer(f"🎰 <b>Ödemeniz başarıyla alındı!</b>\nHesabınıza {spin_count} adet Şans Çarkı (Jackpot) çevirme hakkı eklendi. Menüden hemen şansınızı deneyebilirsiniz!", parse_mode="HTML")
+            
     # Admin notification
     stars = message.successful_payment.total_amount
     product = "Bilinmeyen Ürün"
@@ -129,6 +168,8 @@ async def on_successful_payment(message: Message, db: Pool):
         product = f"{parts[3]} {parts[1].capitalize()} {('Fotoğraf' if parts[2]=='photo' else 'Video')} Jetonu"
     elif payload.startswith("vip_"):
         product = f"{payload.split('_')[1]} Günlük VIP"
+    elif payload.startswith("spin_"):
+        product = f"{payload.split('_')[1]} Adet Şans Çarkı Hakkı"
         
     user_info = f"@{message.from_user.username}" if message.from_user.username else message.from_user.first_name
     admin_msg = f"💰 <b>YENİ SATIN ALIM!</b>\n\n👤 <b>Kullanıcı:</b> {user_info} (<code>{user_id}</code>)\n📦 <b>Satın Alınan:</b> {product}\n⭐️ <b>Ödenen:</b> {stars} Yıldız"
