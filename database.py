@@ -3,9 +3,15 @@ import logging
 
 logger = logging.getLogger(__name__)
 
+async def init_connection(conn):
+    try:
+        await conn.execute("SET TIME ZONE 'Europe/Istanbul';")
+    except Exception:
+        pass
+
 async def create_pool(db_url: str):
     logger.info("Veritabanı bağlantı havuzu oluşturuluyor...")
-    return await asyncpg.create_pool(db_url)
+    return await asyncpg.create_pool(db_url, init=init_connection)
 
 async def init_db(pool):
     async with pool.acquire() as conn:
