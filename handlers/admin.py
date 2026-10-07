@@ -511,31 +511,49 @@ async def cmd_incele(message: Message, db: Pool):
             
     await message.answer(text + tx_text, parse_mode="HTML")
 
-async def _run_broadcast(bot, status_msg: Message, users: list, announcement_text: str):
+async def _run_broadcast(bot, status_msg: Message, users: list, announcement_text: str, db: Pool):
     import asyncio
     import time
-    from aiogram.exceptions import TelegramRetryAfter
+    from aiogram.exceptions import TelegramRetryAfter, TelegramForbiddenError
     
     total = len(users)
     success = 0
     failed = 0
+    blocked_ids = []
     last_update_time = time.time()
     
     for i, u in enumerate(users, 1):
+        uid = u['user_id']
         try:
-            await bot.send_message(u['user_id'], announcement_text, parse_mode="HTML")
+            await bot.send_message(uid, announcement_text, parse_mode="HTML")
             success += 1
         except TelegramRetryAfter as e:
             await asyncio.sleep(e.retry_after)
             try:
-                await bot.send_message(u['user_id'], announcement_text, parse_mode="HTML")
+                await bot.send_message(uid, announcement_text, parse_mode="HTML")
                 success += 1
             except Exception:
                 failed += 1
-        except Exception:
+                blocked_ids.append(uid)
+        except TelegramForbiddenError:
+            failed += 1
+            blocked_ids.append(uid)
+        except Exception as e:
+            err_msg = str(e).lower()
+            if "blocked" in err_msg or "deactivated" in err_msg or "chat not found" in err_msg:
+                blocked_ids.append(uid)
             failed += 1
             
         await asyncio.sleep(0.04)
+        
+        # Engellenen/aktif olmayan kullanıcıları toplu olarak veritabanında güncelle
+        if len(blocked_ids) >= 20:
+            try:
+                async with db.acquire() as conn:
+                    await conn.execute('UPDATE users SET is_active = FALSE WHERE user_id = ANY($1::bigint[])', blocked_ids)
+                blocked_ids.clear()
+            except Exception:
+                pass
         
         current_time = time.time()
         if i % 25 == 0 or (current_time - last_update_time) > 4:
@@ -552,10 +570,18 @@ async def _run_broadcast(bot, status_msg: Message, users: list, announcement_tex
             except Exception:
                 pass
                 
+    # Kalan engellenen kullanıcıları kaydet
+    if blocked_ids:
+        try:
+            async with db.acquire() as conn:
+                await conn.execute('UPDATE users SET is_active = FALSE WHERE user_id = ANY($1::bigint[])', blocked_ids)
+        except Exception:
+            pass
+
     try:
         await status_msg.edit_text(
             f"✅ <b>Duyuru Başarıyla Tamamlandı!</b>\n\n"
-            f"👥 Toplam Kullanıcı: {total}\n"
+            f"👥 Gönderilen Aktif Kullanıcı: {total}\n"
             f"✅ Başarılı Gönderim: {success}\n"
             f"❌ Başarısız (Botu Engelleyenler/Hata): {failed}",
             parse_mode="HTML"
@@ -575,7 +601,7 @@ async def cmd_duyuru(message: Message, db: Pool):
     status_msg = await message.answer("📢 <b>Duyuru işlemi arka planda başlatıldı.</b>\nİlerleme durumu bu mesaj üzerinden canlı güncellenecektir...", parse_mode="HTML")
     
     async with db.acquire() as conn:
-        users = await conn.fetch('SELECT user_id FROM users')
+        users = await conn.fetch('SELECT user_id FROM users WHERE is_active = TRUE')
         
     import asyncio
-    asyncio.create_task(_run_broadcast(message.bot, status_msg, users, announcement_text))
+    asyncio.create_task(_run_broadcast(message.bot, status_msg, users, announcement_text, db))

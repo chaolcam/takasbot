@@ -1,7 +1,93 @@
+import time
+import asyncio
+import logging
 import config
 from aiogram import BaseMiddleware
 from aiogram.types import Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton
 from aiogram.utils.keyboard import InlineKeyboardBuilder
+
+logger = logging.getLogger(__name__)
+
+class CallbackAntiFloodMiddleware(BaseMiddleware):
+    """
+    Kullanıcıların inline butonlara art arda hızlı tıklamasını engeller (2 saniye bekleme süresi).
+    Çift tıklama / çifte jeton harcama / çark spamını tamamen engeller.
+    """
+    def __init__(self, cooldown: float = 2.0):
+        super().__init__()
+        self.cooldown = cooldown
+        self.last_clicks = {}
+
+    async def __call__(self, handler, event, data):
+        if not isinstance(event, CallbackQuery):
+            return await handler(event, data)
+
+        user_id = event.from_user.id if event.from_user else None
+        if not user_id:
+            return await handler(event, data)
+
+        now = time.time()
+        last_time = self.last_clicks.get(user_id, 0.0)
+
+        if (now - last_time) < self.cooldown:
+            try:
+                await event.answer("⏳ Lütfen biraz bekleyin... (2 sn)", show_alert=False)
+            except Exception:
+                pass
+            return
+
+        self.last_clicks[user_id] = now
+        
+        # Bellek sızıntısını önlemek için periyodik temizlik
+        if len(self.last_clicks) > 5000:
+            cutoff = now - 60.0
+            self.last_clicks = {uid: t for uid, t in self.last_clicks.items() if t > cutoff}
+
+        return await handler(event, data)
+
+class ActivityTrackingMiddleware(BaseMiddleware):
+    """
+    Kullanıcının her mesaj veya buton tıklamasında son aktivite zamanını ve is_active durumunu günceller.
+    Daha önce botu engelleyip sonradan dönen kullanıcılar (is_active=False olanlar)
+    bota herhangi bir mesaj attığında veya butona bastığında ANINDA otomatik olarak is_active=True olur.
+    Veritabanını yormamak için aynı kullanıcı için güncelleme 5 dakikada bir (debounce) yapılır.
+    """
+    def __init__(self, debounce_seconds: float = 300.0):
+        super().__init__()
+        self.debounce_seconds = debounce_seconds
+        self.last_active = {}
+
+    async def __call__(self, handler, event, data):
+        user_id = None
+        if isinstance(event, (Message, CallbackQuery)) and event.from_user:
+            user_id = event.from_user.id
+
+        if user_id:
+            now = time.time()
+            last_time = self.last_active.get(user_id, 0.0)
+            if (now - last_time) > self.debounce_seconds:
+                self.last_active[user_id] = now
+                db = data.get("db")
+                if db:
+                    asyncio.create_task(self._record_activity(db, user_id))
+
+            if len(self.last_active) > 10000:
+                cutoff = now - 3600.0
+                self.last_active = {uid: t for uid, t in self.last_active.items() if t > cutoff}
+
+        return await handler(event, data)
+
+    async def _record_activity(self, db, user_id: int):
+        try:
+            async with db.acquire() as conn:
+                await conn.execute('''
+                    UPDATE users 
+                    SET is_active = TRUE, last_activity_at = CURRENT_TIMESTAMP 
+                    WHERE user_id = $1
+                ''', user_id)
+        except Exception:
+            pass
+
 
 CHANNELS = ["@anonimdunyasi", "@anonimtakass"]
 

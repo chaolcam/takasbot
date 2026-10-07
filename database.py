@@ -120,7 +120,10 @@ async def init_db(pool):
             'ALTER TABLE users ADD COLUMN rewarded_ref_spins INTEGER DEFAULT 0;',
             'ALTER TABLE media_hashes ADD COLUMN likes INTEGER DEFAULT 0;',
             'ALTER TABLE media_hashes ADD COLUMN dislikes INTEGER DEFAULT 0;',
-            'ALTER TABLE media_hashes ADD COLUMN rewarded_likes INTEGER DEFAULT 0;'
+            'ALTER TABLE media_hashes ADD COLUMN rewarded_likes INTEGER DEFAULT 0;',
+            'ALTER TABLE users ADD COLUMN is_active BOOLEAN DEFAULT TRUE;',
+            'ALTER TABLE users ADD COLUMN last_activity_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP;',
+            'ALTER TABLE users ADD COLUMN last_winback_at TIMESTAMP;'
         ]:
             try:
                 await conn.execute(col_query)
@@ -240,4 +243,17 @@ async def init_db(pool):
             )
         ''')
         
+        # Performans İndeksleri (15k+ medya optimizasyonu)
+        for idx_query in [
+            'CREATE INDEX IF NOT EXISTS idx_media_hashes_cat_type ON media_hashes(category, media_type, main_category);',
+            'CREATE INDEX IF NOT EXISTS idx_media_hashes_uploader ON media_hashes(uploader_id);',
+            'CREATE INDEX IF NOT EXISTS idx_media_hashes_msg_id ON media_hashes(message_id);',
+            'CREATE INDEX IF NOT EXISTS idx_user_seen_user_msg ON user_seen_media(user_id, message_id);',
+            'CREATE INDEX IF NOT EXISTS idx_users_active_activity ON users(is_active, last_activity_at);'
+        ]:
+            try:
+                await conn.execute(idx_query)
+            except Exception:
+                pass
+
         logger.info("Veritabanı hazır!")

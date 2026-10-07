@@ -2,6 +2,7 @@ import os
 import time
 import asyncio
 import logging
+from datetime import datetime
 
 os.environ['TZ'] = 'Europe/Istanbul'
 if hasattr(time, 'tzset'):
@@ -9,6 +10,9 @@ if hasattr(time, 'tzset'):
 from aiogram import Bot, Dispatcher
 from aiogram.enums import ParseMode
 from aiogram.client.default import DefaultBotProperties
+from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
+from aiogram.utils.keyboard import InlineKeyboardBuilder
+from aiogram.exceptions import TelegramForbiddenError, TelegramRetryAfter
 import config
 from handlers import (
     user_router, 
@@ -23,10 +27,128 @@ from handlers import (
     ticket_router
 )
 import database
+from middlewares import (
+    ForceSubMiddleware, 
+    CallbackAntiFloodMiddleware, 
+    ActivityTrackingMiddleware
+)
 
 # Loglama ayarları
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
+
+async def run_winback_worker(bot: Bot, pool):
+    """
+    Kullanıcı Geri Kazanım (Win-Back) Arka Plan Servisi:
+    - Her gün saat 20:00'da (İstanbul saati) tetiklenir.
+    - Son 48 saat boyunca bota hiç mesaj atmayan / etkileşimde bulunmayan kullanıcıları tespit eder.
+    - 2 günde bir nezaket ve teşvik mesajı ile Şans Çarkı / Ücretsiz Haklar hatırlatması yapar.
+    - Botu engellemiş olanları is_active = FALSE olarak günceller.
+    """
+    logger.info("Geri kazanım (Win-back) servisi başlatıldı.")
+    last_run_day = None
+    
+    while True:
+        try:
+            now = datetime.now()
+            # Her gün saat 20:00'de bir kez çalışır
+            if now.hour == 20 and last_run_day != now.date():
+                last_run_day = now.date()
+                logger.info("Win-back hatırlatma gönderimi başlatılıyor...")
+                
+                async with pool.acquire() as conn:
+                    # 48 saattir aktif olmayan ve son 48 saatte winback almamış kullanıcılar
+                    inactive_users = await conn.fetch('''
+                        SELECT user_id FROM users
+                        WHERE is_active = TRUE
+                          AND is_banned = FALSE
+                          AND last_activity_at < (CURRENT_TIMESTAMP - INTERVAL '48 hours')
+                          AND (last_winback_at IS NULL OR last_winback_at < (CURRENT_TIMESTAMP - INTERVAL '48 hours'))
+                        ORDER BY last_activity_at ASC
+                        LIMIT 500
+                    ''')
+                
+                if inactive_users:
+                    logger.info(f"Win-back için {len(inactive_users)} kullanıcı tespit edildi.")
+                    builder = InlineKeyboardBuilder()
+                    builder.row(InlineKeyboardButton(text="🎰 Şans Çarkı'nı Çevir", callback_data="menu_wheel"))
+                    builder.row(InlineKeyboardButton(text="🏠 Ana Menü", callback_data="menu_main"))
+                    markup = builder.as_markup()
+                    
+                    winback_text = (
+                        "✨ <b>Seni Özledik!</b>\n\n"
+                        "🎁 <b>Ücretsiz Günlük Hakların ve Yeni İçerikler Seni Bekliyor!</b>\n\n"
+                        "🎰 Şans Çarkı'nı çevirerek bedava jeton veya VIP üyelik kazanabilir, "
+                        "arşivdeki en yeni fotoğrafları ve videoları keşfedebilirsin!\n\n"
+                        "👇 <i>Hemen aşağıdaki butona basarak şansını dene:</i>"
+                    )
+                    
+                    sent_count = 0
+                    blocked_ids = []
+                    success_ids = []
+                    
+                    for row in inactive_users:
+                        uid = row['user_id']
+                        try:
+                            await bot.send_message(uid, winback_text, reply_markup=markup, parse_mode="HTML")
+                            sent_count += 1
+                            success_ids.append(uid)
+                        except TelegramRetryAfter as e:
+                            await asyncio.sleep(e.retry_after)
+                            try:
+                                await bot.send_message(uid, winback_text, reply_markup=markup, parse_mode="HTML")
+                                sent_count += 1
+                                success_ids.append(uid)
+                            except Exception:
+                                blocked_ids.append(uid)
+                        except TelegramForbiddenError:
+                            blocked_ids.append(uid)
+                        except Exception as e:
+                            err_msg = str(e).lower()
+                            if "blocked" in err_msg or "deactivated" in err_msg or "chat not found" in err_msg:
+                                blocked_ids.append(uid)
+                                
+                        await asyncio.sleep(0.05)
+                        
+                        if len(blocked_ids) >= 20:
+                            try:
+                                async with pool.acquire() as conn:
+                                    await conn.execute('UPDATE users SET is_active = FALSE WHERE user_id = ANY($1::bigint[])', blocked_ids)
+                                blocked_ids.clear()
+                            except Exception:
+                                pass
+                                
+                        if len(success_ids) >= 20:
+                            try:
+                                async with pool.acquire() as conn:
+                                    await conn.execute('UPDATE users SET last_winback_at = CURRENT_TIMESTAMP WHERE user_id = ANY($1::bigint[])', success_ids)
+                                success_ids.clear()
+                            except Exception:
+                                pass
+                                
+                    if blocked_ids:
+                        try:
+                            async with pool.acquire() as conn:
+                                await conn.execute('UPDATE users SET is_active = FALSE WHERE user_id = ANY($1::bigint[])', blocked_ids)
+                        except Exception:
+                            pass
+                            
+                    if success_ids:
+                        try:
+                            async with pool.acquire() as conn:
+                                await conn.execute('UPDATE users SET last_winback_at = CURRENT_TIMESTAMP WHERE user_id = ANY($1::bigint[])', success_ids)
+                        except Exception:
+                            pass
+                            
+                    logger.info(f"Win-back gönderimi tamamlandı: {sent_count} kişiye iletildi.")
+                    
+        except asyncio.CancelledError:
+            break
+        except Exception as e:
+            logger.error(f"Win-back döngüsünde hata: {e}")
+            
+        # 10 dakikada bir saati kontrol et
+        await asyncio.sleep(600)
 
 async def main():
     if not config.BOT_TOKEN:
@@ -51,7 +173,15 @@ async def main():
     # db_pool nesnesini handler'lara aktarabilmek için dispatcher içine koyuyoruz
     dp["db"] = db_pool
 
-    from middlewares import ForceSubMiddleware
+    # Middleware'ler:
+    # 1. Kullanıcı aktivite ve otomatik yeniden etkinleştirme (is_active=True)
+    dp.message.outer_middleware(ActivityTrackingMiddleware())
+    dp.callback_query.outer_middleware(ActivityTrackingMiddleware())
+
+    # 2. Buton anti-flood / çift tıklama önleyici (2 saniye cooldown)
+    dp.callback_query.outer_middleware(CallbackAntiFloodMiddleware(cooldown=2.0))
+
+    # 3. Zorunlu kanal takibi ve kullanıcı kaydı
     dp.message.middleware(ForceSubMiddleware())
     dp.callback_query.middleware(ForceSubMiddleware())
 
@@ -69,12 +199,17 @@ async def main():
 
     logger.info("Bot başlatılıyor...")
     
+    # Win-back arka plan görevini başlat
+    winback_task = asyncio.create_task(run_winback_worker(bot, db_pool))
+    
     try:
         await bot.delete_webhook(drop_pending_updates=True)
         await dp.start_polling(bot)
     finally:
+        winback_task.cancel()
         await db_pool.close()
         await bot.session.close()
 
 if __name__ == "__main__":
     asyncio.run(main())
+
