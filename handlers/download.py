@@ -4,6 +4,7 @@ from aiogram.exceptions import TelegramBadRequest
 from aiogram.fsm.context import FSMContext
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 from asyncpg import Pool
+from datetime import datetime
 import config
 import asyncio
 import logging
@@ -68,7 +69,7 @@ async def category_selected_for_download(call: CallbackQuery, state: FSMContext,
         await call.message.edit_text(
             f"📂 Seçilen Kategori: <b>{category}</b>\n\n"
             "İçerik almak için türü seçin:\n\n"
-            "💡 <b>Bilgi:</b> Alacağın her 1 fotoğraf 1 Fotoğraf Jetonu, her 1 video ise 2 Video Jetonu harcar.",
+            "💡 <b>Bilgi:</b> Alacağınız her 1 içerik 1 Jeton harcar (1 Fotoğraf = 1 Foto Jetonu, 1 Video = 1 Video Jetonu).",
             reply_markup=get_download_type_menu(category),
             parse_mode="HTML"
         )
@@ -92,31 +93,19 @@ async def select_download_type(call: CallbackQuery, state: FSMContext, db: Pool)
         
         token_col = f'{main_cat}_{dl_type}_tokens'
         tokens = user[token_col] or 0
-        
-        from datetime import datetime
         now = datetime.now()
+        is_vip = bool(user['vip_until'] and user['vip_until'] > now)
         
-        is_vip = False
         current_vip_day = -1
-        vip_started = user['vip_started_at']
-        
-        if user['vip_until'] and user['vip_until'] > now:
-            is_vip = True
-            if vip_started:
-                current_vip_day = int((now - vip_started).total_seconds() / 86400)
+        if is_vip and user['vip_started_at']:
+            current_vip_day = int((now - user['vip_started_at']).total_seconds() / 86400)
             
-        last_free_pull = user['last_free_pull_day']
-        free_pulls_today = user['free_pulls_today'] if last_free_pull == current_vip_day else 0
+        used_free = user['free_pulls_today'] if user['last_free_pull_day'] == current_vip_day else 0
+        available_free = max(0, 10 - used_free) if is_vip else 0
         
-        cost = 1 if dl_type == "photo" else 2
-        used_free_pull = False
-        if is_vip and free_pulls_today + cost <= 10:
-            used_free_pull = True
-            
-        if not used_free_pull:
-            if tokens < cost:
-                await call.answer(f"❌ Yeterli {type_tr} Jetonun yok! {type_tr} almak için en az {cost} jetona ihtiyacın var.", show_alert=True)
-                return
+        if available_free == 0 and tokens < 1:
+            await call.answer(f"❌ Yeterli {type_tr} Jetonun veya bedava hakkın yok!", show_alert=True)
+            return
                 
     await state.update_data(dl_type=dl_type)
     await state.set_state(DownloadState.waiting_for_amount)
@@ -130,15 +119,12 @@ async def select_download_type(call: CallbackQuery, state: FSMContext, db: Pool)
     builder.row(InlineKeyboardButton(text="🔙 İptal", callback_data="menu_download"))
     
     try:
-        msg_text = (
-            f"📥 <b>İçerik Al</b>\n"
-            f"🪙 Mevcut Jetonun: <b>{tokens} {type_tr} Jetonu</b>\n"
-        )
+        msg_text = f"📥 <b>İçerik Al</b>\n"
         if is_vip:
-            msg_text += f"👑 VIP Bedava Hakkın: <b>{10 - free_pulls_today} adet</b>\n"
-            
+            msg_text += f"👑 VIP Bedava Takas Hakkın: <b>{available_free}/10 adet</b>\n"
         msg_text += (
-            f"\n📂 Kategori: <b>{category}</b>\n"
+            f"🪙 Mevcut Jetonun: <b>{tokens} {type_tr} Jetonu</b>\n\n"
+            f"📂 Kategori: <b>{category}</b>\n"
             f"🎥 Tür: <b>{type_tr}</b>\n\n"
             f"Lütfen kaç adet içerik çekmek istediğini seç (veya sohbete sayıyla yaz):"
         )
@@ -153,7 +139,7 @@ async def select_download_type(call: CallbackQuery, state: FSMContext, db: Pool)
 
 async def execute_bulk_download(message_or_call, user_id: int, amount: int, category: str, dl_type: str, main_cat: str, db: Pool, state: FSMContext, bot):
     type_tr = "Fotoğraf" if dl_type == "photo" else "Video"
-    cost_per_item = 1 if dl_type == "photo" else 2
+    cost_per_item = 1
     
     async with db.acquire() as conn:
         user = await conn.fetchrow(f'SELECT {main_cat}_photo_tokens, {main_cat}_video_tokens, vip_until, free_pulls_today, vip_started_at, last_free_pull_day, is_mod FROM users WHERE user_id = $1', user_id)
@@ -163,47 +149,24 @@ async def execute_bulk_download(message_or_call, user_id: int, amount: int, cate
         tokens = user[token_col] or 0
         is_mod = user['is_mod']
         
-        from datetime import datetime
         now = datetime.now()
-        is_vip = False
+        is_vip = bool(user['vip_until'] and user['vip_until'] > now)
+        can_save_content = True if is_vip else False
+        
         current_vip_day = -1
-        vip_started = user['vip_started_at']
-        
-        if user['vip_until'] and user['vip_until'] > now:
-            is_vip = True
-            if vip_started:
-                current_vip_day = int((now - vip_started).total_seconds() / 86400)
-                
-        can_save_content = True if (is_vip or is_mod or user_id == config.ADMIN_ID) else False
-        
-        last_free_pull = user['last_free_pull_day']
-        free_pulls_today = user['free_pulls_today'] if last_free_pull == current_vip_day else 0
-        
-        available_free = max(0, 10 - free_pulls_today) if is_vip else 0
+        if is_vip and user['vip_started_at']:
+            current_vip_day = int((now - user['vip_started_at']).total_seconds() / 86400)
             
-        # Alınabilecek adet hesaplaması
-        affordable_amount = 0
-        cost_free_items = 0
-        cost_token_items = 0
+        used_free = user['free_pulls_today'] if user['last_free_pull_day'] == current_vip_day else 0
+        available_free = max(0, 10 - used_free) if is_vip else 0
         
-        temp_free = available_free
-        temp_tokens = tokens
+        # Alınabilecek adet hesaplaması (önce bedava haklar, sonra jetonlar)
+        free_can_use = min(amount, available_free)
+        tokens_can_use = min(amount - free_can_use, tokens // cost_per_item)
+        affordable_amount = free_can_use + tokens_can_use
         
-        for i in range(amount):
-            if temp_free >= cost_per_item:
-                temp_free -= cost_per_item
-                cost_free_items += 1
-                affordable_amount += 1
-            else:
-                if temp_tokens >= cost_per_item:
-                    temp_tokens -= cost_per_item
-                    cost_token_items += 1
-                    affordable_amount += 1
-                else:
-                    break
-                    
         if affordable_amount == 0:
-            msg = f"❌ Yeterli {type_tr} Jetonun yok! 1 {type_tr} almak için en az {cost_per_item} jetona ihtiyacın var."
+            msg = f"❌ Yeterli {type_tr} Jetonun veya VIP bedava hakkın yok! En az 1 jetona ihtiyacın var."
             if isinstance(message_or_call, CallbackQuery):
                 await message_or_call.answer(msg, show_alert=True)
             else:
@@ -211,7 +174,7 @@ async def execute_bulk_download(message_or_call, user_id: int, amount: int, cate
             return
             
         if affordable_amount < amount:
-            msg = f"⚠️ Jetonun/Hakkın sadece {affordable_amount} adet almaya yetti. {affordable_amount} adet gönderiliyor..."
+            msg = f"⚠️ Jetonun/Bedava hakkın sadece {affordable_amount} adet almaya yetti. {affordable_amount} adet gönderiliyor..."
             if isinstance(message_or_call, CallbackQuery):
                 await message_or_call.answer(msg)
             else:
@@ -241,32 +204,22 @@ async def execute_bulk_download(message_or_call, user_id: int, amount: int, cate
             else:
                 await message_or_call.answer(msg)
                 
-        final_free_items = 0
-        final_token_items = 0
-        calc_free = available_free
+        actual_free_used = min(actual_fetched, available_free)
+        actual_tokens_used = actual_fetched - actual_free_used
+        total_token_cost = actual_tokens_used * cost_per_item
         
-        for i in range(actual_fetched):
-            if calc_free >= cost_per_item:
-                calc_free -= cost_per_item
-                final_free_items += 1
-            else:
-                final_token_items += 1
-                
-        total_free_cost = final_free_items * cost_per_item
-        total_token_cost = final_token_items * cost_per_item
-        
-        if total_free_cost > 0:
+        if actual_free_used > 0:
             await conn.execute('''
                 UPDATE users 
                 SET free_pulls_today = CASE WHEN last_free_pull_day = $2 THEN free_pulls_today + $3 ELSE $3 END,
                     last_free_pull_day = $2
                 WHERE user_id = $1
-            ''', user_id, current_vip_day, total_free_cost)
+            ''', user_id, current_vip_day, actual_free_used)
             
         if total_token_cost > 0:
             await conn.execute(f'UPDATE users SET {token_col} = {token_col} - $2 WHERE user_id = $1', user_id, total_token_cost)
             t_type = "SPEND_PHOTO" if dl_type == "photo" else "SPEND_VIDEO"
-            await conn.execute('INSERT INTO transaction_logs (user_id, action_type, amount, description) VALUES ($1, $2, $3, $4)', user_id, t_type, total_token_cost, f'{category} kategorisinden içerik çekimi ({final_token_items} adet)')
+            await conn.execute('INSERT INTO transaction_logs (user_id, action_type, amount, description) VALUES ($1, $2, $3, $4)', user_id, t_type, total_token_cost, f'{category} kategorisinden içerik çekimi ({actual_tokens_used} adet)')
             
         sent_count = 0
         for m in medias:
@@ -288,10 +241,9 @@ async def execute_bulk_download(message_or_call, user_id: int, amount: int, cate
                 logger.error(f"Download copy error: {e}")
                 
         # Güncel bakiyeleri çek
-        updated_user = await conn.fetchrow('SELECT nsfw_photo_tokens, nsfw_video_tokens, free_pulls_today, last_free_pull_day FROM users WHERE user_id = $1', user_id)
+        updated_user = await conn.fetchrow('SELECT nsfw_photo_tokens, nsfw_video_tokens FROM users WHERE user_id = $1', user_id)
         rem_photo = updated_user['nsfw_photo_tokens'] or 0
         rem_video = updated_user['nsfw_video_tokens'] or 0
-        rem_free = (10 - updated_user['free_pulls_today']) if is_vip and updated_user['last_free_pull_day'] == current_vip_day else (10 if is_vip else 0)
         
         await state.clear()
         
@@ -301,12 +253,11 @@ async def execute_bulk_download(message_or_call, user_id: int, amount: int, cate
             except Exception:
                 pass
         
-        info_text = (
-            f"✅ <b>{sent_count} adet {type_tr}</b> teslim edildi!\n\n"
-            f"🪙 <b>Kalan Jetonların:</b> {rem_photo} Fotoğraf | {rem_video} Video"
-        )
+        info_text = f"✅ <b>{sent_count} adet {type_tr}</b> teslim edildi!\n\n"
         if is_vip:
-            info_text += f"\n👑 <b>Kalan VIP Bedava Hak:</b> {rem_free}/10"
+            new_rem_free = max(0, available_free - actual_free_used)
+            info_text += f"👑 <b>Kalan VIP Bedava Hak:</b> {new_rem_free}/10\n"
+        info_text += f"🪙 <b>Kalan Jetonların:</b> {rem_photo} Fotoğraf | {rem_video} Video"
         if total_token_cost > 0:
             info_text += f"\n💸 Harcanan: <b>{total_token_cost} Jeton</b>"
             

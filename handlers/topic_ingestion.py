@@ -1,8 +1,6 @@
 from aiogram import Router, F
 from aiogram.types import Message
 from asyncpg import Pool
-from PIL import Image
-import imagehash
 import config
 
 import asyncio

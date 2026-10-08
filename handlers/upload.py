@@ -440,12 +440,12 @@ async def _process_media_upload(message: Message, state: FSMContext, db: Pool):
                 await refresh_upload_ui(message.bot, user_id, state)
             return
 
-    # 2. Medyayı havuza doğrudan yükle
+    # 2. Medyayı arşive doğrudan yükle
     try:
         await asyncio.sleep(0.08)
         
         async with db.acquire() as conn:
-            thread_id = await conn.fetchval('SELECT thread_id FROM category_topics WHERE category = $1', category)
+            thread_id = await conn.fetchval('SELECT thread_id FROM category_topics WHERE category = $1 AND main_category = $2', category, main_cat)
             
         if is_document:
             sent_msg = await message.bot.send_photo(
@@ -454,7 +454,8 @@ async def _process_media_upload(message: Message, state: FSMContext, db: Pool):
                 photo=file_id,
                 caption=f"Kategori: {category}\nGönderen ID: <code>{user_id}</code>",
                 parse_mode="HTML",
-                reply_markup=get_admin_delete_menu()
+                reply_markup=get_admin_delete_menu(),
+                protect_content=False
             )
         else:
             sent_msg = await message.copy_to(
@@ -462,7 +463,8 @@ async def _process_media_upload(message: Message, state: FSMContext, db: Pool):
                 message_thread_id=thread_id,
                 caption=f"Kategori: {category}\nGönderen ID: <code>{user_id}</code>",
                 parse_mode="HTML",
-                reply_markup=get_admin_delete_menu()
+                reply_markup=get_admin_delete_menu(),
+                protect_content=False
             )
     except TelegramRetryAfter as e:
         logger.warning(f"Telegram Limitine Takıldı! {e.retry_after} saniye bekleniyor...")
@@ -474,7 +476,8 @@ async def _process_media_upload(message: Message, state: FSMContext, db: Pool):
                 photo=file_id,
                 caption=f"Kategori: {category}\nGönderen ID: <code>{user_id}</code>",
                 parse_mode="HTML",
-                reply_markup=get_admin_delete_menu()
+                reply_markup=get_admin_delete_menu(),
+                protect_content=False
             )
         else:
             sent_msg = await message.copy_to(
@@ -482,7 +485,8 @@ async def _process_media_upload(message: Message, state: FSMContext, db: Pool):
                 message_thread_id=thread_id,
                 caption=f"Kategori: {category}\nGönderen ID: <code>{user_id}</code>",
                 parse_mode="HTML",
-                reply_markup=get_admin_delete_menu()
+                reply_markup=get_admin_delete_menu(),
+                protect_content=False
             )
     except Exception as e:
         if not group_id:

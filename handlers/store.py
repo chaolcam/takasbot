@@ -60,11 +60,31 @@ async def store_video(call: CallbackQuery):
 
 @router.callback_query(F.data == "store_vip")
 async def store_vip(call: CallbackQuery):
-    await call.message.edit_text("👑 <b>VIP Satın Al</b>\n\nVIP üyeler, VIP özel arşivinden günde 5 özel içerik çekme hakkına sahiptir.\n\n🔓 <b>Ayrıca VIP üyeler bot üzerinden çektikleri TÜM içerikleri telefonlarına kaydedebilir ve başka sohbetlere iletebilirler!</b> (Normal üyelerde bu özellik kapalıdır)", reply_markup=get_store_vip_menu(), parse_mode="HTML")
+    await call.message.edit_text(
+        "👑 <b>VIP Satın Al</b>\n\n"
+        "💎 <b>VIP Üyelik Avantajları:</b>\n"
+        "• VIP özel arşivindeki her kategoriden günde <b>3 Fotoğraf ve 3 Video</b> çekme hakkı\n"
+        "• Normal takas kategorilerinden günde <b>10 adet Bedava İçerik</b> alma hakkı\n"
+        "• Çektiğiniz TÜM içerikleri galeriye kaydetme ve iletme özgürlüğü\n"
+        "• Günlük 100 içerik yükleme limiti\n\n"
+        "<i>(Tüm haklar VIP satın alma saatinden itibaren her 24 saatte bir yenilenir.)</i>",
+        reply_markup=get_store_vip_menu(),
+        parse_mode="HTML"
+    )
 
 @router.callback_query(F.data == "buy_vip_from_media")
 async def buy_vip_from_media(call: CallbackQuery):
-    await call.message.answer("👑 <b>VIP Satın Al</b>\n\nVIP üyeler, VIP özel arşivinden günde 5 özel içerik çekme hakkına sahiptir.\n\n🔓 <b>Ayrıca VIP üyeler bot üzerinden çektikleri TÜM içerikleri telefonlarına kaydedebilir ve başka sohbetlere iletebilirler!</b> (Normal üyelerde bu özellik kapalıdır)", reply_markup=get_store_vip_menu(), parse_mode="HTML")
+    await call.message.answer(
+        "👑 <b>VIP Satın Al</b>\n\n"
+        "💎 <b>VIP Üyelik Avantajları:</b>\n"
+        "• VIP özel arşivindeki her kategoriden günde <b>3 Fotoğraf ve 3 Video</b> çekme hakkı\n"
+        "• Normal takas kategorilerinden günde <b>10 adet Bedava İçerik</b> alma hakkı\n"
+        "• Çektiğiniz TÜM içerikleri galeriye kaydetme ve iletme özgürlüğü\n"
+        "• Günlük 100 içerik yükleme limiti\n\n"
+        "<i>(Tüm haklar VIP satın alma saatinden itibaren her 24 saatte bir yenilenir.)</i>",
+        reply_markup=get_store_vip_menu(),
+        parse_mode="HTML"
+    )
     await call.answer()
 
 @router.callback_query(F.data.startswith("buy_token_"))
@@ -97,7 +117,7 @@ async def buy_vip_invoice(call: CallbackQuery):
     price_stars = int(parts[3])
     
     title = f"{days} Günlük VIP"
-    description = f"Günde 5 özel içerik çekme hakkı sağlayan {days} günlük VIP üyelik."
+    description = f"VIP özel arşivi (kategori başı 3 foto + 3 video) ve günde 10 bedava takas hakkı sağlayan {days} günlük VIP üyelik."
     payload = f"vip_{days}"
     
     await call.bot.send_invoice(
@@ -145,8 +165,17 @@ async def on_successful_payment(message: Message, db: Pool):
                 await conn.execute('UPDATE users SET vip_until = $1, total_stars_spent = total_stars_spent + $3 WHERE user_id = $2', new_vip, user_id, message.successful_payment.total_amount)
             else:
                 new_vip = now + timedelta(days=days)
-                await conn.execute('UPDATE users SET vip_until = $1, vip_started_at = $4, total_stars_spent = total_stars_spent + $3 WHERE user_id = $2', new_vip, user_id, message.successful_payment.total_amount, now)
-            
+                await conn.execute('''
+                    UPDATE users 
+                    SET vip_until = $1, 
+                        vip_started_at = $4, 
+                        vip_pulls_today = 0, 
+                        free_pulls_today = 0, 
+                        last_vip_pull_day = -1, 
+                        last_free_pull_day = -1, 
+                        total_stars_spent = total_stars_spent + $3 
+                    WHERE user_id = $2
+                ''', new_vip, user_id, message.successful_payment.total_amount, now)
             
             await message.answer(f"👑 <b>Ödemeniz başarıyla alındı!</b>\n{days} günlük VIP üyeliğiniz aktif edildi. VIP İçerik Al menüsünü hemen kullanmaya başlayabilirsiniz!", parse_mode="HTML")
             

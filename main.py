@@ -166,7 +166,10 @@ async def main():
     # Bot ve Dispatcher nesnelerini oluştur
     bot = Bot(
         token=config.BOT_TOKEN,
-        default=DefaultBotProperties(parse_mode=ParseMode.HTML)
+        default=DefaultBotProperties(
+            parse_mode=ParseMode.HTML,
+            protect_content=True
+        )
     )
     dp = Dispatcher()
     

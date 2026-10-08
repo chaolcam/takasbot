@@ -24,6 +24,14 @@ def get_all_sub_categories():
         subs.extend(v.get("sub_categories", []))
     return subs
 
+def get_vip_categories():
+    try:
+        with open("categories.json", "r", encoding="utf-8") as f:
+            data = json.load(f)
+            return data.get("vip_categories", [])
+    except Exception:
+        return []
+
 import config
 
 def get_main_menu(user_id: int = 0, bot_username: str = ""):
@@ -56,7 +64,7 @@ def get_main_menu(user_id: int = 0, bot_username: str = ""):
     
     # 6. Satır (Sadece Admin)
     if is_admin:
-        builder.row(InlineKeyboardButton(text="🛠️ VIP Havuza Yükle", callback_data="admin_vip_upload"))
+        builder.row(InlineKeyboardButton(text="👑 VIP Arşive Yükle", callback_data="admin_vip_upload"))
         
     return builder.as_markup()
 
@@ -210,7 +218,7 @@ def get_admin_report_menu(report_id: int, report_type: str):
     builder = InlineKeyboardBuilder()
     builder.row(InlineKeyboardButton(text="✅ Doğru (Şikayeti Onayla)", callback_data=f"admrep_ok_{report_id}_{report_type}"))
     builder.row(InlineKeyboardButton(text="❌ Yanlış (Asılsız Şikayet)", callback_data=f"admrep_no_{report_id}_{report_type}"))
-    builder.row(InlineKeyboardButton(text="🗑️ Havuzdan (DB'den) Sil", callback_data=f"admrep_del_{report_id}_{report_type}"))
+    builder.row(InlineKeyboardButton(text="🗑️ Arşivden Sil", callback_data=f"admrep_del_{report_id}_{report_type}"))
     return builder.as_markup()
 
 def get_admin_report_category_menu(report_id: int):
@@ -243,7 +251,7 @@ def get_album_approval_menu(group_id: str):
 
 def get_admin_delete_menu():
     builder = InlineKeyboardBuilder()
-    builder.add(InlineKeyboardButton(text="🗑️ Havuzdan (DB'den) Sil", callback_data="admin_delete_media"))
+    builder.add(InlineKeyboardButton(text="🗑️ Arşivden Sil", callback_data="admin_delete_media"))
     return builder.as_markup()
 
 def get_log_actions_menu(message_id: int, uploader_id: int, reporter_id: int):
@@ -268,6 +276,84 @@ def get_mod_confirm_menu(action: str, message_id: int, uploader_id: int, reporte
         builder.add(InlineKeyboardButton(text="⚠️ ONAYLIYORUM", callback_data=f"moddo_{action}_{message_id}_{reporter_id}"))
         builder.add(InlineKeyboardButton(text="🔙 Geri Dön", callback_data=f"modback_{message_id}_{uploader_id}_{reporter_id}"))
         builder.adjust(1)
+    return builder.as_markup()
+
+def get_vip_categories_download_menu(user_pulls: dict):
+    """
+    user_pulls: {category_name: {"photo": photo_pulls_int, "video": video_pulls_int}}
+    Her VIP kategorisinden günde 3 Fotoğraf ve 3 Video çekilebilir.
+    """
+    builder = InlineKeyboardBuilder()
+    cats = get_vip_categories()
+    for cat in cats:
+        p_used = user_pulls.get(cat, {}).get("photo", 0)
+        v_used = user_pulls.get(cat, {}).get("video", 0)
+        rem_p = max(0, 3 - p_used)
+        rem_v = max(0, 3 - v_used)
+        
+        if rem_p > 0 or rem_v > 0:
+            btn_text = f"👑 {cat} ({rem_p} 🖼️ | {rem_v} 🎥)"
+            cb = f"vip_selcat_{cat}"
+        else:
+            btn_text = f"❌ {cat} (0/3 Doldu)"
+            cb = f"vip_full_{cat}"
+        builder.add(InlineKeyboardButton(text=btn_text, callback_data=cb))
+    builder.adjust(1)
+    builder.row(InlineKeyboardButton(text="🔙 Ana Menü", callback_data="menu_main"))
+    return builder.as_markup()
+
+def get_vip_type_menu(category: str, rem_photo: int, rem_video: int):
+    """
+    Kullanıcıya seçtiği VIP kategorisinde Fotoğraf mı Video mu almak istediğini soran menü
+    """
+    builder = InlineKeyboardBuilder()
+    if rem_photo > 0:
+        builder.add(InlineKeyboardButton(text=f"🖼️ Fotoğraf Al ({rem_photo}/3)", callback_data=f"vip_dl_photo_{category}"))
+    else:
+        builder.add(InlineKeyboardButton(text="❌ Fotoğraf (0/3 Doldu)", callback_data="vip_typefull_photo"))
+        
+    if rem_video > 0:
+        builder.add(InlineKeyboardButton(text=f"🎥 Video Al ({rem_video}/3)", callback_data=f"vip_dl_video_{category}"))
+    else:
+        builder.add(InlineKeyboardButton(text="❌ Video (0/3 Doldu)", callback_data="vip_typefull_video"))
+        
+    builder.adjust(2)
+    builder.row(InlineKeyboardButton(text="🔙 Kategori Seçimine Dön", callback_data="menu_vip_download"))
+    builder.row(InlineKeyboardButton(text="🏠 Ana Menü", callback_data="menu_main"))
+    return builder.as_markup()
+
+def get_vip_delivery_success_menu(category: str, rem_photo: int, rem_video: int):
+    """
+    VIP içerik teslim edildikten sonraki aksiyon menüsü
+    """
+    builder = InlineKeyboardBuilder()
+    if rem_photo > 0:
+        builder.add(InlineKeyboardButton(text=f"🖼️ Fotoğraf Al ({rem_photo}/3)", callback_data=f"vip_dl_photo_{category}"))
+    if rem_video > 0:
+        builder.add(InlineKeyboardButton(text=f"🎥 Video Al ({rem_video}/3)", callback_data=f"vip_dl_video_{category}"))
+    builder.adjust(2)
+    builder.row(InlineKeyboardButton(text="📂 Başka VIP Kategori Seç", callback_data="menu_vip_download"))
+    builder.row(InlineKeyboardButton(text="🏠 Ana Menü", callback_data="menu_main"))
+    return builder.as_markup()
+
+def get_vip_categories_upload_menu():
+    """
+    Admin için VIP kategori seçim menüsü
+    """
+    builder = InlineKeyboardBuilder()
+    cats = get_vip_categories()
+    for cat in cats:
+        builder.add(InlineKeyboardButton(text=f"👑 {cat}", callback_data=f"vip_upcat_{cat}"))
+    builder.adjust(2)
+    builder.row(InlineKeyboardButton(text="🔙 İptal / Ana Menü", callback_data="menu_main"))
+    return builder.as_markup()
+
+def get_vip_media_admin_menu(message_id: int):
+    """
+    VIP arşive kopyalanan mesajların altına eklenen admin silme butonu
+    """
+    builder = InlineKeyboardBuilder()
+    builder.add(InlineKeyboardButton(text="🗑️ VIP Arşivden Sil", callback_data=f"vip_del_{message_id}"))
     return builder.as_markup()
 
 

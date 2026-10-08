@@ -259,14 +259,25 @@ async def spin_wheel(call: CallbackQuery, db: Pool):
                 await conn.execute('UPDATE users SET vip_until = $1 WHERE user_id = $2', new_vip, user_id)
             else:
                 new_vip = now + timedelta(days=vip_win)
-                await conn.execute('UPDATE users SET vip_until = $1, vip_started_at = $3 WHERE user_id = $2', new_vip, user_id, now)
+                await conn.execute('''
+                    UPDATE users 
+                    SET vip_until = $1, 
+                        vip_started_at = $3,
+                        vip_pulls_today = 0,
+                        free_pulls_today = 0,
+                        last_vip_pull_day = -1,
+                        last_free_pull_day = -1
+                    WHERE user_id = $2
+                ''', new_vip, user_id, now)
+            await conn.execute('INSERT INTO transaction_logs (user_id, action_type, amount, description) VALUES ($1, $2, $3, $4)', user_id, 'EARN_VIP_WHEEL', vip_win, 'Slot makinesinden 1 Gün VIP kazanıldı (777 Mega Jackpot)')
                 
-        updated_user = await conn.fetchrow('SELECT extra_wheel_spins, last_wheel_spin, nsfw_photo_tokens, nsfw_video_tokens FROM users WHERE user_id = $1', user_id)
+        updated_user = await conn.fetchrow('SELECT extra_wheel_spins, last_wheel_spin, nsfw_photo_tokens, nsfw_video_tokens, vip_until FROM users WHERE user_id = $1', user_id)
         
     rem_extra = updated_user['extra_wheel_spins'] or 0
     can_free = (updated_user['last_wheel_spin'] != today)
     rem_photo = updated_user['nsfw_photo_tokens'] or 0
     rem_video = updated_user['nsfw_video_tokens'] or 0
+    user_vip_until = updated_user['vip_until']
     
     from aiogram.utils.keyboard import InlineKeyboardBuilder
     from aiogram.types import InlineKeyboardButton
@@ -280,11 +291,45 @@ async def spin_wheel(call: CallbackQuery, db: Pool):
     
     spin_status_text = f"<b>{rem_extra} Adet</b>" if not can_free else f"<b>1 Ücretsiz + {rem_extra} Ekstra</b>"
     
+    vip_status_line = ""
+    if vip_win > 0:
+        vip_status_line = "\n👑 <b>VIP Durumu:</b> ✅ 1 Gün Eklendi (Aktif!)"
+    elif user_vip_until and user_vip_until > now:
+        vip_status_line = "\n👑 <b>VIP Durumu:</b> ✅ Aktif"
+
     result_text = (
         f"🎰 <b>ŞANS ÇARKI SONUCU</b> 🎰\n\n"
         f"{reward_desc}\n\n"
         f"🎟️ <b>Kalan Çevirme Hakkınız:</b> {spin_status_text}\n"
         f"🪙 <b>Güncel Bakiyeniz:</b> {rem_photo} Fotoğraf | {rem_video} Video"
+        f"{vip_status_line}"
     )
     
     await call.message.answer(result_text, reply_markup=builder.as_markup(), parse_mode="HTML")
+
+    # 777 Mega Jackpot kazananı için özel kutlama mesajı
+    if vip_win > 0:
+        vip_congrats_text = (
+            "🎉 <b>TEBRİKLER! 1 GÜNLÜK VIP KAZANDINIZ!</b> 👑\n\n"
+            "🔥 <b>777 Mega Jackpot</b> tutturarak hesabınıza <b>1 Günlük VIP Üyelik</b> tanımlandı!\n\n"
+            "💎 <b>VIP Ayrıcalıklarınız Anında Aktif:</b>\n"
+            "• Her VIP kategorisinden günde <b>3 Fotoğraf ve 3 Video</b> özel içerik çekme hakkı\n"
+            "• Normal takas kategorilerinden günde <b>10 adet Bedava İçerik</b> çekme hakkı\n"
+            "• İndirdiğiniz tüm medyaları telefonunuza kaydetme ve iletme özgürlüğü\n"
+            "• Günlük 100 içerik yükleme limiti\n\n"
+            "✨ <i>Ana menüden <b>👑 VIP İçerik Al</b> butonuna basarak özel arşivin tadını çıkarabilirsiniz!</i>"
+        )
+        try:
+            await call.message.answer(vip_congrats_text, parse_mode="HTML")
+        except Exception:
+            pass
+
+        try:
+            admin_msg = (
+                f"🎰 <b>777 MEGA JACKPOT KAZANILDI!</b>\n\n"
+                f"👤 <b>Kullanıcı:</b> <code>{user_id}</code>\n"
+                f"👑 <b>Ödül:</b> 1 Gün VIP + 3 Fotoğraf + 3 Video Jetonu"
+            )
+            await call.bot.send_message(config.ADMIN_ID, admin_msg, parse_mode="HTML")
+        except Exception:
+            pass

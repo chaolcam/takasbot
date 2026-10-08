@@ -160,7 +160,16 @@ async def cmd_kod(message: Message, db: Pool):
                     await conn.execute('UPDATE users SET vip_until = $1 WHERE user_id = $2', new_vip, user_id)
                 else:
                     new_vip = now + timedelta(days=vip)
-                    await conn.execute('UPDATE users SET vip_until = $1, vip_started_at = $3 WHERE user_id = $2', new_vip, user_id, now)
+                    await conn.execute('''
+                        UPDATE users 
+                        SET vip_until = $1, 
+                            vip_started_at = $3, 
+                            vip_pulls_today = 0, 
+                            free_pulls_today = 0, 
+                            last_vip_pull_day = -1, 
+                            last_free_pull_day = -1 
+                        WHERE user_id = $2
+                    ''', new_vip, user_id, now)
                 
     rewards_text = []
     if photo > 0: rewards_text.append(f"<b>{photo} Fotoğraf Jetonu</b>")

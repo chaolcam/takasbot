@@ -18,5 +18,12 @@
         }
       }
     }
-  }
+  },
+  "vip_categories": [
+    "Gizli Çekim",
+    "Etek Altı",
+    "IPCAM",
+    "Kyk",
+    "İfşa"
+  ]
 }

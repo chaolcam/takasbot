@@ -55,7 +55,7 @@ async def handle_report_reason(call: CallbackQuery, db: Pool):
         media = await conn.fetchrow('SELECT uploader_id, category FROM media_hashes WHERE message_id = $1', reported_msg_id)
         
     if not media:
-        await call.answer("Bu içerik zaten havuzdan silinmiş!", show_alert=True)
+        await call.answer("Bu içerik zaten arşivden silinmiş!", show_alert=True)
         try:
             await call.message.delete()
         except Exception:
@@ -79,7 +79,8 @@ async def handle_report_reason(call: CallbackQuery, db: Pool):
                 f"Lütfen aşağıdaki butonlardan aksiyon alın:"
             ),
             parse_mode="HTML",
-            reply_markup=get_admin_report_menu(reported_msg_id, reason_code)
+            reply_markup=get_admin_report_menu(reported_msg_id, reason_code),
+            protect_content=False
         )
     except Exception as e:
         logger.error(f"Log kanalına gönderilemedi: {e}")
@@ -114,10 +115,10 @@ async def mod_process_report(call: CallbackQuery, db: Pool):
     async with db.acquire() as conn:
         media = await conn.fetchrow('SELECT media_type, main_category FROM media_hashes WHERE message_id = $1', message_id)
         if not media and action != "no":
-            return await call.answer("İçerik havuzda yok!", show_alert=True)
+            return await call.answer("İçerik arşivde yok!", show_alert=True)
             
         token_col = f"{media['main_category']}_photo_tokens" if media and media['media_type'] == "photo" else f"{media['main_category']}_video_tokens" if media else "nsfw_photo_tokens"
-        cost = 1 if media and media['media_type'] == "photo" else 2 if media else 1
+        cost = 1
             
         if action == "del":
             await conn.execute(f'UPDATE users SET {token_col} = {token_col} + $2 WHERE user_id = $1', reporter_id, cost)
@@ -129,7 +130,7 @@ async def mod_process_report(call: CallbackQuery, db: Pool):
             try: await call.bot.send_message(reporter_id, "✅ <b>Şikayetiniz Sonuçlandı:</b>\nŞikayet ettiğiniz içerik kurallara aykırı (çöp/spam) bulunduğu için silindi ve harcadığınız jeton iade edildi.", parse_mode="HTML")
             except Exception: pass
             
-            await call.message.edit_caption(caption=f"{caption}\n\n✅ <b>SONUÇ:</b> İçerik havuzdan tamamen silindi. Yükleyenden jeton kesildi, şikayetçiye jeton iade edildi.", parse_mode="HTML")
+            await call.message.edit_caption(caption=f"{caption}\n\n✅ <b>SONUÇ:</b> İçerik arşivden tamamen silindi. Yükleyenden jeton kesildi, şikayetçiye jeton iade edildi.", parse_mode="HTML")
             return
             
         if reason_code == "pedo":
@@ -207,7 +208,7 @@ async def mod_category_change(call: CallbackQuery, db: Pool):
         if media:
             main_cat = media['main_category']
             token_col = f"{main_cat}_photo_tokens" if media['media_type'] == "photo" else f"{main_cat}_video_tokens"
-            cost = 1 if media['media_type'] == "photo" else 2
+            cost = 1
             
             await conn.execute(f'UPDATE users SET {token_col} = {token_col} + $2 WHERE user_id = $1', reporter_id, cost)
             
@@ -230,7 +231,7 @@ async def mod_category_change(call: CallbackQuery, db: Pool):
     
     await call.message.edit_caption(caption=f"{caption}\n\n✅ <b>SONUÇ:</b> Şikayet onaylandı, kategori <b>{new_cat}</b> yapıldı. Yükleyici bilgilendirildi, şikayetçiye jeton iade.", parse_mode="HTML")
 
-# --- ADMİN: HAVUZDAN VE DB'DEN SİLME ---
+# --- ADMİN: ARŞİVDEN VE DB'DEN SİLME ---
 @router.callback_query(F.data == "admin_delete_media")
 async def admin_delete_media(call: CallbackQuery, db: Pool):
     message_id = call.message.message_id
@@ -271,7 +272,8 @@ async def approve_single(call: CallbackQuery, db: Pool):
                 message_id=call.message.message_id,
                 caption=f"Kategori: {media['category']}\nGönderen ID: <code>{media['uploader_id']}</code>\n🛡️ Onaylandı",
                 parse_mode="HTML",
-                reply_markup=get_admin_delete_menu()
+                reply_markup=get_admin_delete_menu(),
+                protect_content=False
             )
             
             await conn.execute('''
@@ -295,7 +297,7 @@ async def approve_single(call: CallbackQuery, db: Pool):
                     await call.bot.send_message(media['uploader_id'], f"🎉 <b>{media['category']}</b> kategorisine gönderdiğiniz içerik ONAYLANDI! +{' ve +'.join(reward_text)} kazandınız.", parse_mode="HTML")
                 except Exception: pass
             
-            await call.message.edit_caption(caption=f"✅ İçerik ONAYLANDI ve havuza eklendi.\nGönderen: <code>{media['uploader_id']}</code>", parse_mode="HTML")
+            await call.message.edit_caption(caption=f"✅ İçerik ONAYLANDI ve arşive eklendi.\nGönderen: <code>{media['uploader_id']}</code>", parse_mode="HTML")
         except Exception as e:
             logger.error(f"Onaylama hatasi: {e}")
 
@@ -336,9 +338,9 @@ async def approve_album(call: CallbackQuery, db: Pool):
         for media in medias:
             try:
                 if media['media_type'] == 'photo':
-                    sent_msg = await call.bot.send_photo(chat_id=config.CONTENT_GROUP_ID, photo=media['file_id'], caption=f"Kategori: {category}\nGönderen ID: <code>{uploader_id}</code>\n🛡️ Albümden Onaylandı", parse_mode="HTML", reply_markup=get_admin_delete_menu())
+                    sent_msg = await call.bot.send_photo(chat_id=config.CONTENT_GROUP_ID, photo=media['file_id'], caption=f"Kategori: {category}\nGönderen ID: <code>{uploader_id}</code>\n🛡️ Albümden Onaylandı", parse_mode="HTML", reply_markup=get_admin_delete_menu(), protect_content=False)
                 else:
-                    sent_msg = await call.bot.send_video(chat_id=config.CONTENT_GROUP_ID, video=media['file_id'], caption=f"Kategori: {category}\nGönderen ID: <code>{uploader_id}</code>\n🛡️ Albümden Onaylandı", parse_mode="HTML", reply_markup=get_admin_delete_menu())
+                    sent_msg = await call.bot.send_video(chat_id=config.CONTENT_GROUP_ID, video=media['file_id'], caption=f"Kategori: {category}\nGönderen ID: <code>{uploader_id}</code>\n🛡️ Albümden Onaylandı", parse_mode="HTML", reply_markup=get_admin_delete_menu(), protect_content=False)
                     
                 await conn.execute('INSERT INTO media_hashes (file_hash, uploader_id, message_id, category, main_category, phash, media_type) VALUES ($1, $2, $3, $4, $5, $6, $7)', media['file_hash'], uploader_id, sent_msg.message_id, category, media['main_category'], media['phash'], media['media_type'])
             except Exception as e:
@@ -362,7 +364,7 @@ async def approve_album(call: CallbackQuery, db: Pool):
                 await call.bot.send_message(uploader_id, f"✅ <b>{category}</b> kategorisine gönderdiğiniz ALBÜM ({count} medya) ONAYLANDI!", parse_mode="HTML")
             except Exception: pass
         
-        await call.message.edit_text(text=f"✅ Albüm ONAYLANDI ve havuza eklendi ({count} medya).\nGönderen: <code>{uploader_id}</code>", parse_mode="HTML")
+        await call.message.edit_text(text=f"✅ Albüm ONAYLANDI ve arşive eklendi ({count} medya).\nGönderen: <code>{uploader_id}</code>", parse_mode="HTML")
 
 @router.callback_query(F.data.startswith("rejg_"))
 async def reject_album(call: CallbackQuery, db: Pool):

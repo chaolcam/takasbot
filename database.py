@@ -149,9 +149,42 @@ async def init_db(pool):
                 file_hash TEXT UNIQUE NOT NULL,
                 message_id INTEGER NOT NULL,
                 media_type TEXT,
+                category TEXT,
+                phash TEXT,
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             )
         ''')
+        for col_q in [
+            'ALTER TABLE vip_media_hashes ADD COLUMN category TEXT;',
+            'ALTER TABLE vip_media_hashes ADD COLUMN phash TEXT;'
+        ]:
+            try:
+                await conn.execute(col_q)
+            except Exception:
+                pass
+
+        # Kullanıcı VIP Kategori Bazlı Çekim Hakları Tablosu (Her kategori günde 3 foto, 3 video)
+        await conn.execute('''
+            CREATE TABLE IF NOT EXISTS user_vip_category_pulls (
+                user_id BIGINT NOT NULL,
+                category TEXT NOT NULL,
+                photo_pulls_today INTEGER DEFAULT 0,
+                video_pulls_today INTEGER DEFAULT 0,
+                pulls_today INTEGER DEFAULT 0,
+                last_pull_date DATE DEFAULT CURRENT_DATE,
+                last_pull_vip_day INTEGER DEFAULT -1,
+                PRIMARY KEY (user_id, category)
+            )
+        ''')
+        for col_q in [
+            'ALTER TABLE user_vip_category_pulls ADD COLUMN IF NOT EXISTS photo_pulls_today INTEGER DEFAULT 0;',
+            'ALTER TABLE user_vip_category_pulls ADD COLUMN IF NOT EXISTS video_pulls_today INTEGER DEFAULT 0;',
+            'ALTER TABLE user_vip_category_pulls ADD COLUMN IF NOT EXISTS last_pull_vip_day INTEGER DEFAULT -1;'
+        ]:
+            try:
+                await conn.execute(col_q)
+            except Exception:
+                pass
             
         try:
             await conn.execute('ALTER TABLE users ADD COLUMN trust_score INTEGER DEFAULT 0;')
@@ -223,11 +256,11 @@ async def init_db(pool):
         # Kategori Konu Başlıkları (Forum Topics) Tablosu
         await conn.execute('''
             CREATE TABLE IF NOT EXISTS category_topics (
-                id SERIAL PRIMARY KEY,
-                category TEXT UNIQUE NOT NULL,
-                main_category TEXT DEFAULT 'nsfw',
+                category TEXT NOT NULL,
+                main_category TEXT NOT NULL DEFAULT 'nsfw',
                 thread_id BIGINT NOT NULL,
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (category, main_category)
             )
         ''')
         
@@ -249,7 +282,9 @@ async def init_db(pool):
             'CREATE INDEX IF NOT EXISTS idx_media_hashes_uploader ON media_hashes(uploader_id);',
             'CREATE INDEX IF NOT EXISTS idx_media_hashes_msg_id ON media_hashes(message_id);',
             'CREATE INDEX IF NOT EXISTS idx_user_seen_user_msg ON user_seen_media(user_id, message_id);',
-            'CREATE INDEX IF NOT EXISTS idx_users_active_activity ON users(is_active, last_activity_at);'
+            'CREATE INDEX IF NOT EXISTS idx_users_active_activity ON users(is_active, last_activity_at);',
+            'CREATE INDEX IF NOT EXISTS idx_vip_media_cat ON vip_media_hashes(category);',
+            'CREATE INDEX IF NOT EXISTS idx_user_vip_cat_pulls ON user_vip_category_pulls(user_id, category);'
         ]:
             try:
                 await conn.execute(idx_query)

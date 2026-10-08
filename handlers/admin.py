@@ -202,7 +202,16 @@ async def cmd_vip(message: Message, db: Pool):
             await conn.execute('UPDATE users SET vip_until = $1 WHERE user_id = $2', new_vip, target_id)
         else:
             new_vip = now + timedelta(days=days)
-            await conn.execute('UPDATE users SET vip_until = $1, vip_started_at = $3 WHERE user_id = $2', new_vip, target_id, now)
+            await conn.execute('''
+                UPDATE users 
+                SET vip_until = $1, 
+                    vip_started_at = $3, 
+                    vip_pulls_today = 0, 
+                    free_pulls_today = 0, 
+                    last_vip_pull_day = -1, 
+                    last_free_pull_day = -1 
+                WHERE user_id = $2
+            ''', new_vip, target_id, now)
         
     await message.answer(f"👑 {target_id} ID'li kullanıcıya {days} gün VIP tanımlandı.\nBitiş: {new_vip.strftime('%Y-%m-%d %H:%M')}")
 
@@ -241,9 +250,9 @@ async def cmd_stats(message: Message, db: Pool):
         "📊 <b>Bot İstatistikleri</b>\n\n"
         f"👥 Toplam Kullanıcı: <b>{total_users}</b>\n"
         f"👑 Aktif VIP Üye: <b>{vip_users}</b>\n\n"
-        f"🖼️ Havuzdaki Fotoğraf: <b>{photo_count}</b>\n"
-        f"🎥 Havuzdaki Video: <b>{video_count}</b>\n"
-        f"💎 VIP Havuz Medyası: <b>{vip_media_count}</b>\n\n"
+        f"🖼️ Arşivdeki Fotoğraf: <b>{photo_count}</b>\n"
+        f"🎥 Arşivdeki Video: <b>{video_count}</b>\n"
+        f"💎 VIP Arşiv Medyası: <b>{vip_media_count}</b>\n\n"
         f"⭐️ Kazanılan Toplam Yıldız: <b>{total_stars}</b>"
     )
     
@@ -279,34 +288,48 @@ async def cmd_createcode(message: Message, db: Pool):
 @router.message(Command("setup_topics"))
 async def cmd_setup_topics(message: Message, db: Pool):
     if not is_owner(message): return
-    await message.answer("⏳ Kategoriler için Forum Konuları oluşturuluyor...")
+    await message.answer("⏳ Normal ve VIP kategoriler için Forum Konuları oluşturuluyor...")
     
     import asyncio
-    from keyboards.inline import get_main_categories
+    from keyboards.inline import get_main_categories, get_vip_categories
     success = 0
     try:
+        # 1. Normal Kategoriler
         mains = get_main_categories()
         for main_cat, data in mains.items():
             for sub_cat in data.get("sub_categories", []):
-                # Check if topic already exists in DB
                 async with db.acquire() as conn:
-                    exists = await conn.fetchval('SELECT thread_id FROM category_topics WHERE category = $1', sub_cat)
+                    exists = await conn.fetchval('SELECT thread_id FROM category_topics WHERE category = $1 AND main_category = $2', sub_cat, main_cat)
                     if exists: continue
                 
-                # Create forum topic
                 topic = await message.bot.create_forum_topic(chat_id=config.CONTENT_GROUP_ID, name=sub_cat)
-                
                 async with db.acquire() as conn:
                     await conn.execute('''
                         INSERT INTO category_topics (category, main_category, thread_id)
                         VALUES ($1, $2, $3)
                     ''', sub_cat, main_cat, topic.message_thread_id)
                 success += 1
-                await asyncio.sleep(1.5) # Flood control
+                await asyncio.sleep(1.5)
+
+        # 2. VIP Kategoriler
+        vip_cats = get_vip_categories()
+        for vip_cat in vip_cats:
+            async with db.acquire() as conn:
+                exists = await conn.fetchval('SELECT thread_id FROM category_topics WHERE category = $1 AND main_category = \'vip\'', vip_cat)
+                if exists: continue
+
+            topic = await message.bot.create_forum_topic(chat_id=config.CONTENT_GROUP_ID, name=f"👑 {vip_cat}")
+            async with db.acquire() as conn:
+                await conn.execute('''
+                    INSERT INTO category_topics (category, main_category, thread_id)
+                    VALUES ($1, $2, $3)
+                ''', vip_cat, 'vip', topic.message_thread_id)
+            success += 1
+            await asyncio.sleep(1.5)
                 
-        await message.answer(f"✅ İşlem tamamlandı. {success} adet yeni konu oluşturuldu ve veritabanına kaydedildi.")
+        await message.answer(f"✅ İşlem tamamlandı. {success} adet yeni kategori/VIP konusu oluşturuldu ve veritabanına kaydedildi.")
     except Exception as e:
-        await message.answer(f"❌ Hata: {e}\n\n*Not: Havuz grubunun (CONTENT_GROUP_ID) 'Konular (Topics)' özelliğinin açık olduğundan ve botun grupta Yönetici olduğundan emin olun!*")
+        await message.answer(f"❌ Hata: {e}\n\n*Not: Arşiv grubunun (CONTENT_GROUP_ID) 'Konular (Topics)' özelliğinin açık olduğundan ve botun grupta Yönetici olduğundan emin olun!*")
 
 @router.message(Command("ban"))
 async def cmd_ban(message: Message, db: Pool):
