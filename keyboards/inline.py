@@ -68,11 +68,13 @@ def get_main_menu(user_id: int = 0, bot_username: str = ""):
         
     return builder.as_markup()
 
-def get_wheel_menu(can_spin_free: bool = True, extra_spins: int = 0):
+def get_wheel_menu(extra_spins: int = 0):
     builder = InlineKeyboardBuilder()
-    if can_spin_free or extra_spins > 0:
-        btn_text = "🎰 Ücretsiz Çevir" if can_spin_free else f"🎰 Çevir ({extra_spins} Hak)"
+    if extra_spins > 0:
+        btn_text = f"🎰 Çarkı Çevir ({extra_spins} Hak)"
         builder.row(InlineKeyboardButton(text=btn_text, callback_data="wheel_spin"))
+    else:
+        builder.row(InlineKeyboardButton(text="❌ Çevirme Hakkı Yok", callback_data="wheel_no_spins"))
     builder.row(InlineKeyboardButton(text="🛒 Mağazadan Çevirme Hakkı Al", callback_data="wheel_buy_spin_stars"))
     builder.row(InlineKeyboardButton(text="🔙 Ana Menü", callback_data="menu_main"))
     return builder.as_markup()
@@ -88,10 +90,10 @@ def get_store_main_menu():
 
 def get_store_spins_menu():
     builder = InlineKeyboardBuilder()
-    builder.add(InlineKeyboardButton(text="🎰 1 Çevirme - 10 ⭐️", callback_data="buy_spin_1_10"))
-    builder.add(InlineKeyboardButton(text="🎰 5 Çevirme - 45 ⭐️", callback_data="buy_spin_5_45"))
-    builder.add(InlineKeyboardButton(text="🎰 10 Çevirme - 90 ⭐️", callback_data="buy_spin_10_90"))
-    builder.add(InlineKeyboardButton(text="🎰 20 Çevirme - 170 ⭐️", callback_data="buy_spin_20_170"))
+    builder.add(InlineKeyboardButton(text="🎰 1 Çevirme - 20 ⭐️", callback_data="buy_spin_1_20"))
+    builder.add(InlineKeyboardButton(text="🎰 5 Çevirme - 90 ⭐️", callback_data="buy_spin_5_90"))
+    builder.add(InlineKeyboardButton(text="🎰 10 Çevirme - 180 ⭐️", callback_data="buy_spin_10_180"))
+    builder.add(InlineKeyboardButton(text="🎰 20 Çevirme - 340 ⭐️", callback_data="buy_spin_20_340"))
     builder.add(InlineKeyboardButton(text="🔙 Geri", callback_data="store_main"))
     builder.adjust(1)
     return builder.as_markup()

@@ -150,10 +150,30 @@ async def run_winback_worker(bot: Bot, pool):
         # 10 dakikada bir saati kontrol et
         await asyncio.sleep(600)
 
+from aiohttp import web
+
+async def handle_health_check(request):
+    return web.Response(text="TakasBot is running! 🚀", status=200)
+
+async def start_web_server():
+    app = web.Application()
+    app.router.add_get("/", handle_health_check)
+    app.router.add_get("/health", handle_health_check)
+    port = int(os.getenv("PORT", 8080))
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "0.0.0.0", port)
+    await site.start()
+    logger.info(f"Health check web sunucusu {port} portunda başlatıldı.")
+    return runner
+
 async def main():
     if not config.BOT_TOKEN:
         logger.error("BOT_TOKEN bulunamadı! Lütfen .env dosyasını kontrol edin.")
         return
+
+    # Render web portunu bağla (Health Check)
+    web_runner = await start_web_server()
 
     # Veritabanına bağlan
     try:
@@ -161,6 +181,7 @@ async def main():
         await database.init_db(db_pool)
     except Exception as e:
         logger.error(f"Veritabanı hatası: {e}")
+        await web_runner.cleanup()
         return
 
     # Bot ve Dispatcher nesnelerini oluştur
@@ -209,6 +230,7 @@ async def main():
         await bot.delete_webhook(drop_pending_updates=True)
         await dp.start_polling(bot)
     finally:
+        await web_runner.cleanup()
         winback_task.cancel()
         await db_pool.close()
         await bot.session.close()

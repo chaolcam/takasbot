@@ -94,24 +94,33 @@ async def daily_claim_handler(call: CallbackQuery, db: Pool):
         # Ödülleri tanımla: 1 Foto, 2 Video
         photo_reward = 1
         video_reward = 2
+        spin_bonus = 0
         bonus_text = ""
         
+        # 3. gün streak bonusu (Her 3 gün üst üste girişte: 3, 6, 9, 12...): +1 Şans Çarkı (Jackpot) Çevirme Hakkı!
+        if new_streak > 0 and new_streak % 3 == 0:
+            spin_bonus = 1
+            bonus_text += "\n\n🎰 <b>3 GÜNLÜK SERİ ÖDÜLÜ:</b> 3 gün üst üste giriş yaptığınız için <b>+1 Şans Çarkı (Jackpot) Çevirme Hakkı</b> kazandınız!"
+
         # 7. gün streak bonusu: Ekstra +2 Foto, +2 Video
         if new_streak > 0 and new_streak % 7 == 0:
             photo_reward += 2
             video_reward += 2
-            bonus_text = "\n\n🔥 <b>7 GÜNLÜK SERİ BONUSU:</b> Ekstra +2 Fotoğraf ve +2 Video Jetonu hediye edildi!"
+            bonus_text += "\n\n🔥 <b>7 GÜNLÜK SERİ BONUSU:</b> Ekstra +2 Fotoğraf ve +2 Video Jetonu hediye edildi!"
             
         await conn.execute('''
             UPDATE users 
             SET nsfw_photo_tokens = COALESCE(nsfw_photo_tokens, 0) + $1,
                 nsfw_video_tokens = COALESCE(nsfw_video_tokens, 0) + $2,
-                last_daily_claim = $3,
-                daily_streak = $4
-            WHERE user_id = $5
-        ''', photo_reward, video_reward, today, new_streak, user_id)
+                extra_wheel_spins = COALESCE(extra_wheel_spins, 0) + $3,
+                last_daily_claim = $4,
+                daily_streak = $5
+            WHERE user_id = $6
+        ''', photo_reward, video_reward, spin_bonus, today, new_streak, user_id)
         
         await conn.execute('INSERT INTO transaction_logs (user_id, action_type, amount, description) VALUES ($1, $2, $3, $4)', user_id, 'EARN_DAILY', photo_reward + video_reward, f'Günlük giriş ödülü (Seri: {new_streak})')
+        if spin_bonus > 0:
+            await conn.execute('INSERT INTO transaction_logs (user_id, action_type, amount, description) VALUES ($1, $2, $3, $4)', user_id, 'EARN_WHEEL_STREAK', spin_bonus, f'3 Günlük seri jackpot hakkı (Seri: {new_streak})')
         
     await call.answer(f"🎉 Günlük ödülün hesabına eklendi! (+{photo_reward} Foto, +{video_reward} Video)", show_alert=True)
     
@@ -134,36 +143,50 @@ async def daily_claim_handler(call: CallbackQuery, db: Pool):
 @router.callback_query(F.data == "menu_wheel")
 async def show_wheel_menu(call: CallbackQuery, db: Pool):
     user_id = call.from_user.id
-    now = datetime.now()
-    today = now.date()
     
     async with db.acquire() as conn:
-        user = await conn.fetchrow('SELECT last_wheel_spin, extra_wheel_spins, nsfw_video_tokens FROM users WHERE user_id = $1', user_id)
+        user = await conn.fetchrow('SELECT extra_wheel_spins, daily_streak FROM users WHERE user_id = $1', user_id)
         if not user:
             return await call.answer("Kullanıcı kaydı bulunamadı.", show_alert=True)
             
-        last_spin = user['last_wheel_spin']
         extra_spins = user['extra_wheel_spins'] or 0
-        can_free = (last_spin != today)
+        streak = user['daily_streak'] or 0
+        
+    days_to_next = 3 - (streak % 3)
+    if days_to_next == 0:
+        days_to_next = 3
         
     text = (
         "🎰 <b>ŞANS ÇARKI (SLOT MAKİNESİ)</b> 🎰\n\n"
-        "Her gün şansını dene ve harika hediyeler kazan!\n\n"
-        f"🆓 <b>Bugünkü Ücretsiz Hak:</b> {'✅ Var (1 Çevirme)' if can_free else '❌ Kullanıldı'}\n"
-        f"🎟️ <b>Ekstra Çevirme Hakların:</b> {extra_spins} Adet\n\n"
+        "Şansını dene ve büyük ödüller kazan!\n\n"
+        f"🎟️ <b>Mevcut Çevirme Hakların:</b> <b>{extra_spins} Adet</b>\n"
+        f"🔥 <b>Giriş Seriniz:</b> <b>{streak} Gün</b> <i>(Sonraki çark hakkına {days_to_next} gün kaldı)</i>\n\n"
         "🏆 <b>Olası Ödüller:</b>\n"
         "💎 <b>777 (Mega Jackpot):</b> 1 Gün VIP + 3 Foto + 3 Video Jetonu!\n"
         "🥇 <b>3 Aynı Sembol:</b> 3 Fotoğraf + 3 Video Jetonu!\n"
         "🥈 <b>2 Aynı Sembol:</b> 1 Fotoğraf + 1 Video Jetonu!\n"
         "🥉 <b>Teselli Ödülü:</b> 1 Fotoğraf Jetonu!\n\n"
-        "<i>Ekstra çevirme hakkı almak için <b>Mağazadan</b> çevirme hakkı alabilir veya her 3 davetinizde <b>+1 Hak</b> kazanabilirsiniz!</i>"
+        "💡 <b>Nasıl Çevirme Hakkı Kazanırım?</b>\n"
+        "• 🎁 <b>Her 3 gün üst üste</b> günlük giriş yaparak <b>+1 Hak</b>\n"
+        "• 👥 <b>Her 3 arkadaşını</b> davet ederek <b>+1 Hak</b>\n"
+        "• 🛒 <b>Mağaza'dan</b> Yıldız ile çevirme hakkı satın alarak"
     )
     
     try:
-        await call.message.edit_text(text, reply_markup=get_wheel_menu(can_free, extra_spins), parse_mode="HTML")
+        await call.message.edit_text(text, reply_markup=get_wheel_menu(extra_spins), parse_mode="HTML")
     except TelegramBadRequest:
         pass
     await call.answer()
+
+@router.callback_query(F.data == "wheel_no_spins")
+async def wheel_no_spins_alert(call: CallbackQuery):
+    await call.answer(
+        "❌ Çevirme hakkınız bulunmuyor!\n\n"
+        "🎁 Her 3 gün üst üste günlük ödülünüzü alarak (+1 Hak),\n"
+        "👥 Arkadaşlarınızı davet ederek (3 kişi = +1 Hak) veya\n"
+        "🛒 Mağaza'dan Yıldız ile hak satın alabilirsiniz.",
+        show_alert=True
+    )
 
 @router.callback_query(F.data == "wheel_buy_spin_stars")
 async def buy_wheel_spin_stars(call: CallbackQuery):
@@ -181,24 +204,22 @@ async def buy_wheel_spin_stars(call: CallbackQuery):
 async def spin_wheel(call: CallbackQuery, db: Pool):
     user_id = call.from_user.id
     now = datetime.now()
-    today = now.date()
     
     async with db.acquire() as conn:
-        user = await conn.fetchrow('SELECT last_wheel_spin, extra_wheel_spins, vip_until FROM users WHERE user_id = $1', user_id)
+        user = await conn.fetchrow('SELECT extra_wheel_spins, vip_until FROM users WHERE user_id = $1', user_id)
         if not user: return
         
-        last_spin = user['last_wheel_spin']
         extra_spins = user['extra_wheel_spins'] or 0
         
-        is_free_spin = (last_spin != today)
-        if not is_free_spin and extra_spins <= 0:
-            return await call.answer("❌ Çevirme hakkınız kalmadı! Aşağıdaki butondan hak alabilirsiniz.", show_alert=True)
+        if extra_spins <= 0:
+            return await call.answer(
+                "❌ Çevirme hakkınız kalmadı!\n\n"
+                "Her 3 gün üst üste günlük giriş yaparak veya Mağaza'dan hak alabilirsiniz.",
+                show_alert=True
+            )
             
-        # Hakkı düş
-        if is_free_spin:
-            await conn.execute('UPDATE users SET last_wheel_spin = $1 WHERE user_id = $2', today, user_id)
-        else:
-            await conn.execute('UPDATE users SET extra_wheel_spins = extra_wheel_spins - 1 WHERE user_id = $1', user_id)
+        # 1 adet çevirme hakkını düş
+        await conn.execute('UPDATE users SET extra_wheel_spins = extra_wheel_spins - 1 WHERE user_id = $1', user_id)
 
     await call.answer("🎰 Slot makinesi çevriliyor...")
     
@@ -271,10 +292,9 @@ async def spin_wheel(call: CallbackQuery, db: Pool):
                 ''', new_vip, user_id, now)
             await conn.execute('INSERT INTO transaction_logs (user_id, action_type, amount, description) VALUES ($1, $2, $3, $4)', user_id, 'EARN_VIP_WHEEL', vip_win, 'Slot makinesinden 1 Gün VIP kazanıldı (777 Mega Jackpot)')
                 
-        updated_user = await conn.fetchrow('SELECT extra_wheel_spins, last_wheel_spin, nsfw_photo_tokens, nsfw_video_tokens, vip_until FROM users WHERE user_id = $1', user_id)
+        updated_user = await conn.fetchrow('SELECT extra_wheel_spins, nsfw_photo_tokens, nsfw_video_tokens, vip_until FROM users WHERE user_id = $1', user_id)
         
     rem_extra = updated_user['extra_wheel_spins'] or 0
-    can_free = (updated_user['last_wheel_spin'] != today)
     rem_photo = updated_user['nsfw_photo_tokens'] or 0
     rem_video = updated_user['nsfw_video_tokens'] or 0
     user_vip_until = updated_user['vip_until']
@@ -283,13 +303,12 @@ async def spin_wheel(call: CallbackQuery, db: Pool):
     from aiogram.types import InlineKeyboardButton
     
     builder = InlineKeyboardBuilder()
-    if can_free or rem_extra > 0:
-        btn_text = "🎰 Tekrar Çevir (Ücretsiz)" if can_free else f"🎰 Tekrar Çevir ({rem_extra} Hak)"
-        builder.row(InlineKeyboardButton(text=btn_text, callback_data="wheel_spin"))
+    if rem_extra > 0:
+        builder.row(InlineKeyboardButton(text=f"🎰 Tekrar Çevir ({rem_extra} Hak)", callback_data="wheel_spin"))
     builder.row(InlineKeyboardButton(text="🛒 Mağazadan Çevirme Hakkı Al", callback_data="wheel_buy_spin_stars"))
     builder.row(InlineKeyboardButton(text="🔙 Ana Menü", callback_data="menu_main"))
     
-    spin_status_text = f"<b>{rem_extra} Adet</b>" if not can_free else f"<b>1 Ücretsiz + {rem_extra} Ekstra</b>"
+    spin_status_text = f"<b>{rem_extra} Adet</b>"
     
     vip_status_line = ""
     if vip_win > 0:
