@@ -179,7 +179,8 @@ async def init_db(pool):
         for col_q in [
             'ALTER TABLE user_vip_category_pulls ADD COLUMN IF NOT EXISTS photo_pulls_today INTEGER DEFAULT 0;',
             'ALTER TABLE user_vip_category_pulls ADD COLUMN IF NOT EXISTS video_pulls_today INTEGER DEFAULT 0;',
-            'ALTER TABLE user_vip_category_pulls ADD COLUMN IF NOT EXISTS last_pull_vip_day INTEGER DEFAULT -1;'
+            'ALTER TABLE user_vip_category_pulls ADD COLUMN IF NOT EXISTS last_pull_vip_day INTEGER DEFAULT -1;',
+            'ALTER TABLE user_vip_category_pulls ADD COLUMN IF NOT EXISTS last_pull_date DATE DEFAULT CURRENT_DATE;'
         ]:
             try:
                 await conn.execute(col_q)

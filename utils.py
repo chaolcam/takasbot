@@ -46,7 +46,9 @@ async def get_profile_text(user_id: int, db: Pool, bot: Bot) -> str:
             current_vip_day = int((now - vip_started).total_seconds() / 86400)
             
         last_free_pull_day = user['last_free_pull_day']
-        used_free = free_pulls_today if last_free_pull_day == current_vip_day else 0
+        last_free_date = user['last_free_pull_date']
+        is_free_today = (last_free_pull_day == current_vip_day) and (last_free_date is None or (vip_started and last_free_date >= vip_started.date()))
+        used_free = free_pulls_today if is_free_today else 0
         rem_free = max(0, 10 - used_free)
 
         # VIP Kategori bazlı kalan hakları hesapla (Her kategori günde 3 foto, 3 video)
@@ -57,17 +59,19 @@ async def get_profile_text(user_id: int, db: Pool, bot: Bot) -> str:
         
         async with db.acquire() as conn:
             cat_pulls = await conn.fetch('''
-                SELECT category, photo_pulls_today, video_pulls_today, last_pull_vip_day 
+                SELECT category, photo_pulls_today, video_pulls_today, last_pull_vip_day, last_pull_date 
                 FROM user_vip_category_pulls 
                 WHERE user_id = $1
             ''', user_id)
             
-        pulls_map = {
-            r['category']: {
-                "photo": r['photo_pulls_today'] if r['last_pull_vip_day'] == current_vip_day else 0,
-                "video": r['video_pulls_today'] if r['last_pull_vip_day'] == current_vip_day else 0
-            } for r in cat_pulls
-        }
+        pulls_map = {}
+        for r in cat_pulls:
+            p_date = r['last_pull_date']
+            is_pull_today = (r['last_pull_vip_day'] == current_vip_day) and (p_date is None or (vip_started and p_date >= vip_started.date()))
+            pulls_map[r['category']] = {
+                "photo": r['photo_pulls_today'] if is_pull_today else 0,
+                "video": r['video_pulls_today'] if is_pull_today else 0
+            }
         total_p_rem = sum(max(0, 3 - pulls_map.get(c, {}).get("photo", 0)) for c in vip_cats) if vip_cats else 0
         total_v_rem = sum(max(0, 3 - pulls_map.get(c, {}).get("video", 0)) for c in vip_cats) if vip_cats else 0
         

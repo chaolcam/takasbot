@@ -167,9 +167,12 @@ async def cmd_kod(message: Message, db: Pool):
                             vip_pulls_today = 0, 
                             free_pulls_today = 0, 
                             last_vip_pull_day = -1, 
-                            last_free_pull_day = -1 
+                            last_free_pull_day = -1,
+                            last_free_pull_date = NULL,
+                            last_vip_pull_date = NULL 
                         WHERE user_id = $2
                     ''', new_vip, user_id, now)
+                    await conn.execute('DELETE FROM user_vip_category_pulls WHERE user_id = $1', user_id)
                 
     rewards_text = []
     if photo > 0: rewards_text.append(f"<b>{photo} Fotoğraf Jetonu</b>")

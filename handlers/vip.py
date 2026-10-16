@@ -366,14 +366,16 @@ async def vip_download_start(call: CallbackQuery, db: Pool):
         current_vip_day = int((now - vip_started).total_seconds() / 86400)
 
         rows = await conn.fetch('''
-            SELECT category, photo_pulls_today, video_pulls_today, last_pull_vip_day 
+            SELECT category, photo_pulls_today, video_pulls_today, last_pull_vip_day, last_pull_date 
             FROM user_vip_category_pulls 
             WHERE user_id = $1
         ''', user_id)
         
     user_pulls = {}
     for r in rows:
-        if r['last_pull_vip_day'] == current_vip_day:
+        p_date = r['last_pull_date']
+        is_today = (r['last_pull_vip_day'] == current_vip_day) and (p_date is None or p_date >= vip_started.date())
+        if is_today:
             user_pulls[r['category']] = {
                 "photo": r['photo_pulls_today'] or 0,
                 "video": r['video_pulls_today'] or 0
@@ -434,16 +436,19 @@ async def vip_select_category_type(call: CallbackQuery, db: Pool):
         current_vip_day = int((now - vip_started).total_seconds() / 86400)
 
         pull_row = await conn.fetchrow('''
-            SELECT photo_pulls_today, video_pulls_today, last_pull_vip_day 
+            SELECT photo_pulls_today, video_pulls_today, last_pull_vip_day, last_pull_date 
             FROM user_vip_category_pulls 
             WHERE user_id = $1 AND category = $2
         ''', user_id, category)
         
     p_used = 0
     v_used = 0
-    if pull_row and pull_row['last_pull_vip_day'] == current_vip_day:
-        p_used = pull_row['photo_pulls_today'] or 0
-        v_used = pull_row['video_pulls_today'] or 0
+    if pull_row:
+        p_date = pull_row['last_pull_date']
+        is_today = (pull_row['last_pull_vip_day'] == current_vip_day) and (p_date is None or p_date >= vip_started.date())
+        if is_today:
+            p_used = pull_row['photo_pulls_today'] or 0
+            v_used = pull_row['video_pulls_today'] or 0
         
     rem_p = max(0, 3 - p_used)
     rem_v = max(0, 3 - v_used)
@@ -491,16 +496,19 @@ async def vip_download_media_item(call: CallbackQuery, db: Pool):
         current_vip_day = int((now - vip_started).total_seconds() / 86400)
 
         pull_row = await conn.fetchrow('''
-            SELECT photo_pulls_today, video_pulls_today, last_pull_vip_day 
+            SELECT photo_pulls_today, video_pulls_today, last_pull_vip_day, last_pull_date 
             FROM user_vip_category_pulls 
             WHERE user_id = $1 AND category = $2
         ''', user_id, category)
         
         p_used = 0
         v_used = 0
-        if pull_row and pull_row['last_pull_vip_day'] == current_vip_day:
-            p_used = pull_row['photo_pulls_today'] or 0
-            v_used = pull_row['video_pulls_today'] or 0
+        if pull_row:
+            p_date = pull_row['last_pull_date']
+            is_today = (pull_row['last_pull_vip_day'] == current_vip_day) and (p_date is None or p_date >= vip_started.date())
+            if is_today:
+                p_used = pull_row['photo_pulls_today'] or 0
+                v_used = pull_row['video_pulls_today'] or 0
             
         target_used = p_used if media_type == "photo" else v_used
         if target_used >= 3:
@@ -525,21 +533,22 @@ async def vip_download_media_item(call: CallbackQuery, db: Pool):
         inc_v = 1 if media_type == "video" else 0
         
         await conn.execute('''
-            INSERT INTO user_vip_category_pulls (user_id, category, photo_pulls_today, video_pulls_today, last_pull_vip_day)
-            VALUES ($1, $2, $3, $4, $5)
+            INSERT INTO user_vip_category_pulls (user_id, category, photo_pulls_today, video_pulls_today, last_pull_vip_day, last_pull_date)
+            VALUES ($1, $2, $3, $4, $5, CURRENT_DATE)
             ON CONFLICT (user_id, category) DO UPDATE
             SET photo_pulls_today = CASE 
-                WHEN user_vip_category_pulls.last_pull_vip_day = $5 
+                WHEN user_vip_category_pulls.last_pull_vip_day = $5 AND (user_vip_category_pulls.last_pull_date IS NULL OR user_vip_category_pulls.last_pull_date >= $6)
                 THEN user_vip_category_pulls.photo_pulls_today + $3 
                 ELSE $3 
             END,
             video_pulls_today = CASE 
-                WHEN user_vip_category_pulls.last_pull_vip_day = $5 
+                WHEN user_vip_category_pulls.last_pull_vip_day = $5 AND (user_vip_category_pulls.last_pull_date IS NULL OR user_vip_category_pulls.last_pull_date >= $6)
                 THEN user_vip_category_pulls.video_pulls_today + $4 
                 ELSE $4 
             END,
-            last_pull_vip_day = $5;
-        ''', user_id, category, inc_p, inc_v, current_vip_day)
+            last_pull_vip_day = $5,
+            last_pull_date = CURRENT_DATE;
+        ''', user_id, category, inc_p, inc_v, current_vip_day, vip_started.date())
         
         await conn.execute('''
             INSERT INTO user_seen_media (user_id, message_id) 
@@ -549,18 +558,20 @@ async def vip_download_media_item(call: CallbackQuery, db: Pool):
 
         # Toplam kalan hakları hesapla
         all_pulls = await conn.fetch('''
-            SELECT category, photo_pulls_today, video_pulls_today, last_pull_vip_day 
+            SELECT category, photo_pulls_today, video_pulls_today, last_pull_vip_day, last_pull_date 
             FROM user_vip_category_pulls 
             WHERE user_id = $1
         ''', user_id)
 
     cats = get_vip_categories()
-    pulls_map = {
-        r['category']: {
-            "photo": r['photo_pulls_today'] if r['last_pull_vip_day'] == current_vip_day else 0,
-            "video": r['video_pulls_today'] if r['last_pull_vip_day'] == current_vip_day else 0
-        } for r in all_pulls
-    }
+    pulls_map = {}
+    for r in all_pulls:
+        p_date = r['last_pull_date']
+        is_today = (r['last_pull_vip_day'] == current_vip_day) and (p_date is None or p_date >= vip_started.date())
+        pulls_map[r['category']] = {
+            "photo": r['photo_pulls_today'] if is_today else 0,
+            "video": r['video_pulls_today'] if is_today else 0
+        }
     
     tot_rem_p = sum(max(0, 3 - pulls_map.get(c, {}).get("photo", 0)) for c in cats)
     tot_rem_v = sum(max(0, 3 - pulls_map.get(c, {}).get("video", 0)) for c in cats)

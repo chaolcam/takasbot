@@ -88,7 +88,7 @@ async def select_download_type(call: CallbackQuery, state: FSMContext, db: Pool)
     type_tr = "Fotoğraf" if dl_type == "photo" else "Video"
     
     async with db.acquire() as conn:
-        user = await conn.fetchrow(f'SELECT {main_cat}_{dl_type}_tokens, vip_until, free_pulls_today, vip_started_at, last_free_pull_day FROM users WHERE user_id = $1', call.from_user.id)
+        user = await conn.fetchrow(f'SELECT {main_cat}_{dl_type}_tokens, vip_until, free_pulls_today, vip_started_at, last_free_pull_day, last_free_pull_date FROM users WHERE user_id = $1', call.from_user.id)
         if not user: return
         
         token_col = f'{main_cat}_{dl_type}_tokens'
@@ -100,7 +100,9 @@ async def select_download_type(call: CallbackQuery, state: FSMContext, db: Pool)
         if is_vip and user['vip_started_at']:
             current_vip_day = int((now - user['vip_started_at']).total_seconds() / 86400)
             
-        used_free = user['free_pulls_today'] if user['last_free_pull_day'] == current_vip_day else 0
+        free_date = user['last_free_pull_date']
+        is_free_today = (user['last_free_pull_day'] == current_vip_day) and (free_date is None or (user['vip_started_at'] and free_date >= user['vip_started_at'].date()))
+        used_free = user['free_pulls_today'] if is_free_today else 0
         available_free = max(0, 10 - used_free) if is_vip else 0
         
         if available_free == 0 and tokens < 1:
@@ -142,7 +144,7 @@ async def execute_bulk_download(message_or_call, user_id: int, amount: int, cate
     cost_per_item = 1
     
     async with db.acquire() as conn:
-        user = await conn.fetchrow(f'SELECT {main_cat}_photo_tokens, {main_cat}_video_tokens, vip_until, free_pulls_today, vip_started_at, last_free_pull_day, is_mod FROM users WHERE user_id = $1', user_id)
+        user = await conn.fetchrow(f'SELECT {main_cat}_photo_tokens, {main_cat}_video_tokens, vip_until, free_pulls_today, vip_started_at, last_free_pull_day, last_free_pull_date, is_mod FROM users WHERE user_id = $1', user_id)
         if not user: return
         
         token_col = f'{main_cat}_{dl_type}_tokens'
@@ -157,7 +159,9 @@ async def execute_bulk_download(message_or_call, user_id: int, amount: int, cate
         if is_vip and user['vip_started_at']:
             current_vip_day = int((now - user['vip_started_at']).total_seconds() / 86400)
             
-        used_free = user['free_pulls_today'] if user['last_free_pull_day'] == current_vip_day else 0
+        free_date = user['last_free_pull_date']
+        is_free_today = (user['last_free_pull_day'] == current_vip_day) and (free_date is None or (user['vip_started_at'] and free_date >= user['vip_started_at'].date()))
+        used_free = user['free_pulls_today'] if is_free_today else 0
         available_free = max(0, 10 - used_free) if is_vip else 0
         
         # Alınabilecek adet hesaplaması (önce bedava haklar, sonra jetonlar)
@@ -204,17 +208,23 @@ async def execute_bulk_download(message_or_call, user_id: int, amount: int, cate
             else:
                 await message_or_call.answer(msg)
                 
-        actual_free_used = min(actual_fetched, available_free)
+            actual_free_used = min(actual_fetched, available_free)
         actual_tokens_used = actual_fetched - actual_free_used
         total_token_cost = actual_tokens_used * cost_per_item
         
         if actual_free_used > 0:
+            vip_start_d = user['vip_started_at'].date() if user['vip_started_at'] else now.date()
             await conn.execute('''
                 UPDATE users 
-                SET free_pulls_today = CASE WHEN last_free_pull_day = $2 THEN free_pulls_today + $3 ELSE $3 END,
-                    last_free_pull_day = $2
+                SET free_pulls_today = CASE 
+                        WHEN last_free_pull_day = $2 AND (last_free_pull_date IS NULL OR last_free_pull_date >= $4) 
+                        THEN free_pulls_today + $3 
+                        ELSE $3 
+                    END,
+                    last_free_pull_day = $2,
+                    last_free_pull_date = CURRENT_DATE
                 WHERE user_id = $1
-            ''', user_id, current_vip_day, actual_free_used)
+            ''', user_id, current_vip_day, actual_free_used, vip_start_d)
             
         if total_token_cost > 0:
             await conn.execute(f'UPDATE users SET {token_col} = {token_col} - $2 WHERE user_id = $1', user_id, total_token_cost)

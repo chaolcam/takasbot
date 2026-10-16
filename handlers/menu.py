@@ -287,9 +287,12 @@ async def spin_wheel(call: CallbackQuery, db: Pool):
                         vip_pulls_today = 0,
                         free_pulls_today = 0,
                         last_vip_pull_day = -1,
-                        last_free_pull_day = -1
+                        last_free_pull_day = -1,
+                        last_free_pull_date = NULL,
+                        last_vip_pull_date = NULL 
                     WHERE user_id = $2
                 ''', new_vip, user_id, now)
+                await conn.execute('DELETE FROM user_vip_category_pulls WHERE user_id = $1', user_id)
             await conn.execute('INSERT INTO transaction_logs (user_id, action_type, amount, description) VALUES ($1, $2, $3, $4)', user_id, 'EARN_VIP_WHEEL', vip_win, 'Slot makinesinden 1 Gün VIP kazanıldı (777 Mega Jackpot)')
                 
         updated_user = await conn.fetchrow('SELECT extra_wheel_spins, nsfw_photo_tokens, nsfw_video_tokens, vip_until FROM users WHERE user_id = $1', user_id)

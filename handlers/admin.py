@@ -199,21 +199,28 @@ async def cmd_vip(message: Message, db: Pool):
         
         if current_vip and current_vip > now:
             new_vip = current_vip + timedelta(days=days)
-            await conn.execute('UPDATE users SET vip_until = $1 WHERE user_id = $2', new_vip, target_id)
+            vip_started = user['vip_started_at'] or now
         else:
             new_vip = now + timedelta(days=days)
-            await conn.execute('''
-                UPDATE users 
-                SET vip_until = $1, 
-                    vip_started_at = $3, 
-                    vip_pulls_today = 0, 
-                    free_pulls_today = 0, 
-                    last_vip_pull_day = -1, 
-                    last_free_pull_day = -1 
-                WHERE user_id = $2
-            ''', new_vip, target_id, now)
+            vip_started = now
+            
+        await conn.execute('''
+            UPDATE users 
+            SET vip_until = $1, 
+                vip_started_at = $2, 
+                vip_pulls_today = 0, 
+                free_pulls_today = 0, 
+                last_vip_pull_day = -1, 
+                last_free_pull_day = -1,
+                last_free_pull_date = NULL,
+                last_vip_pull_date = NULL 
+            WHERE user_id = $3
+        ''', new_vip, vip_started, target_id)
         
-    await message.answer(f"👑 {target_id} ID'li kullanıcıya {days} gün VIP tanımlandı.\nBitiş: {new_vip.strftime('%Y-%m-%d %H:%M')}")
+        # Eski/kullanılmış VIP kategori çekim haklarını sıfırla
+        await conn.execute('DELETE FROM user_vip_category_pulls WHERE user_id = $1', target_id)
+        
+    await message.answer(f"👑 {target_id} ID'li kullanıcıya {days} gün VIP tanımlandı ve hakları sıfırlandı.\nBitiş: {new_vip.strftime('%Y-%m-%d %H:%M')}")
 
 @router.message(Command("unvip"))
 async def cmd_unvip(message: Message, db: Pool):
@@ -229,7 +236,19 @@ async def cmd_unvip(message: Message, db: Pool):
         if not user:
             return await message.answer("Kullanıcı veritabanında bulunamadı.")
             
-        await conn.execute('UPDATE users SET vip_until = NULL, vip_started_at = NULL WHERE user_id = $1', target_id)
+        await conn.execute('''
+            UPDATE users 
+            SET vip_until = NULL, 
+                vip_started_at = NULL,
+                vip_pulls_today = 0,
+                free_pulls_today = 0,
+                last_vip_pull_day = -1,
+                last_free_pull_day = -1,
+                last_free_pull_date = NULL,
+                last_vip_pull_date = NULL 
+            WHERE user_id = $1
+        ''', target_id)
+        await conn.execute('DELETE FROM user_vip_category_pulls WHERE user_id = $1', target_id)
         
     await message.answer(f"👑 {target_id} ID'li kullanıcının VIP üyeliği iptal edildi.")
 

@@ -173,9 +173,12 @@ async def on_successful_payment(message: Message, db: Pool):
                         free_pulls_today = 0, 
                         last_vip_pull_day = -1, 
                         last_free_pull_day = -1, 
+                        last_free_pull_date = NULL,
+                        last_vip_pull_date = NULL,
                         total_stars_spent = total_stars_spent + $3 
                     WHERE user_id = $2
                 ''', new_vip, user_id, message.successful_payment.total_amount, now)
+                await conn.execute('DELETE FROM user_vip_category_pulls WHERE user_id = $1', user_id)
             
             await message.answer(f"👑 <b>Ödemeniz başarıyla alındı!</b>\n{days} günlük VIP üyeliğiniz aktif edildi. VIP İçerik Al menüsünü hemen kullanmaya başlayabilirsiniz!", parse_mode="HTML")
             
