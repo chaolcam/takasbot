@@ -12,7 +12,7 @@ from aiogram.enums import ParseMode
 from aiogram.client.default import DefaultBotProperties
 from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
 from aiogram.utils.keyboard import InlineKeyboardBuilder
-from aiogram.exceptions import TelegramForbiddenError, TelegramRetryAfter
+from aiogram.exceptions import TelegramForbiddenError, TelegramRetryAfter, TelegramServerError, TelegramNetworkError
 import config
 from handlers import (
     user_router, 
@@ -227,8 +227,34 @@ async def main():
     winback_task = asyncio.create_task(run_winback_worker(bot, db_pool))
     
     try:
-        await bot.delete_webhook(drop_pending_updates=True)
-        await dp.start_polling(bot)
+        # Telegram API geçici sunucu hatalarına (Bad Gateway vb.) karşı güvenli webhook silme döngüsü
+        for attempt in range(1, 6):
+            try:
+                logger.info(f"Webhook siliniyor (deneme {attempt}/5)...")
+                await bot.delete_webhook(drop_pending_updates=True)
+                logger.info("Webhook başarıyla silindi.")
+                break
+            except (TelegramServerError, TelegramNetworkError) as e:
+                logger.warning(f"Telegram sunucu/bağlantı hatası ({e}). 3 saniye sonra tekrar deneniyor...")
+                await asyncio.sleep(3)
+            except Exception as e:
+                logger.warning(f"Webhook silinirken hata: {e}. 2 saniye sonra tekrar deneniyor...")
+                await asyncio.sleep(2)
+        else:
+            logger.error("Webhook silinemedi, ancak polling yine de başlatılacak.")
+
+        # Polling döngüsü (geçici Telegram 502/ağ kesintilerinde botun çökmesini önler)
+        while True:
+            try:
+                logger.info("Polling başlatılıyor...")
+                await dp.start_polling(bot, allowed_updates=dp.resolve_used_update_types())
+                break
+            except (TelegramServerError, TelegramNetworkError) as e:
+                logger.warning(f"Telegram sunucu/ağ hatası nedeniyle polling kesildi: {e}. 5 saniye sonra yeniden bağlanılıyor...")
+                await asyncio.sleep(5)
+            except Exception as e:
+                logger.error(f"Polling sırasında beklenmeyen hata: {e}")
+                await asyncio.sleep(5)
     finally:
         await web_runner.cleanup()
         winback_task.cancel()
