@@ -374,7 +374,7 @@ async def vip_download_start(call: CallbackQuery, db: Pool):
     user_pulls = {}
     for r in rows:
         p_date = r['last_pull_date']
-        is_today = (r['last_pull_vip_day'] == current_vip_day) and (p_date is None or p_date >= vip_started.date())
+        is_today = (r['last_pull_vip_day'] == current_vip_day) and (p_date is not None and p_date >= vip_started.date())
         if is_today:
             user_pulls[r['category']] = {
                 "photo": r['photo_pulls_today'] or 0,
@@ -445,7 +445,7 @@ async def vip_select_category_type(call: CallbackQuery, db: Pool):
     v_used = 0
     if pull_row:
         p_date = pull_row['last_pull_date']
-        is_today = (pull_row['last_pull_vip_day'] == current_vip_day) and (p_date is None or p_date >= vip_started.date())
+        is_today = (pull_row['last_pull_vip_day'] == current_vip_day) and (p_date is not None and p_date >= vip_started.date())
         if is_today:
             p_used = pull_row['photo_pulls_today'] or 0
             v_used = pull_row['video_pulls_today'] or 0
@@ -505,7 +505,7 @@ async def vip_download_media_item(call: CallbackQuery, db: Pool):
         v_used = 0
         if pull_row:
             p_date = pull_row['last_pull_date']
-            is_today = (pull_row['last_pull_vip_day'] == current_vip_day) and (p_date is None or p_date >= vip_started.date())
+            is_today = (pull_row['last_pull_vip_day'] == current_vip_day) and (p_date is not None and p_date >= vip_started.date())
             if is_today:
                 p_used = pull_row['photo_pulls_today'] or 0
                 v_used = pull_row['video_pulls_today'] or 0
@@ -537,12 +537,12 @@ async def vip_download_media_item(call: CallbackQuery, db: Pool):
             VALUES ($1, $2, $3, $4, $5, CURRENT_DATE)
             ON CONFLICT (user_id, category) DO UPDATE
             SET photo_pulls_today = CASE 
-                WHEN user_vip_category_pulls.last_pull_vip_day = $5 AND (user_vip_category_pulls.last_pull_date IS NULL OR user_vip_category_pulls.last_pull_date >= $6)
+                WHEN user_vip_category_pulls.last_pull_vip_day = $5 AND (user_vip_category_pulls.last_pull_date IS NOT NULL AND user_vip_category_pulls.last_pull_date >= $6)
                 THEN user_vip_category_pulls.photo_pulls_today + $3 
                 ELSE $3 
             END,
             video_pulls_today = CASE 
-                WHEN user_vip_category_pulls.last_pull_vip_day = $5 AND (user_vip_category_pulls.last_pull_date IS NULL OR user_vip_category_pulls.last_pull_date >= $6)
+                WHEN user_vip_category_pulls.last_pull_vip_day = $5 AND (user_vip_category_pulls.last_pull_date IS NOT NULL AND user_vip_category_pulls.last_pull_date >= $6)
                 THEN user_vip_category_pulls.video_pulls_today + $4 
                 ELSE $4 
             END,
@@ -567,7 +567,7 @@ async def vip_download_media_item(call: CallbackQuery, db: Pool):
     pulls_map = {}
     for r in all_pulls:
         p_date = r['last_pull_date']
-        is_today = (r['last_pull_vip_day'] == current_vip_day) and (p_date is None or p_date >= vip_started.date())
+        is_today = (r['last_pull_vip_day'] == current_vip_day) and (p_date is not None and p_date >= vip_started.date())
         pulls_map[r['category']] = {
             "photo": r['photo_pulls_today'] if is_today else 0,
             "video": r['video_pulls_today'] if is_today else 0

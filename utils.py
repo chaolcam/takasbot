@@ -47,7 +47,7 @@ async def get_profile_text(user_id: int, db: Pool, bot: Bot) -> str:
             
         last_free_pull_day = user['last_free_pull_day']
         last_free_date = user['last_free_pull_date']
-        is_free_today = (last_free_pull_day == current_vip_day) and (last_free_date is None or (vip_started and last_free_date >= vip_started.date()))
+        is_free_today = (last_free_pull_day == current_vip_day) and (last_free_date is not None and vip_started and last_free_date >= vip_started.date())
         used_free = free_pulls_today if is_free_today else 0
         rem_free = max(0, 10 - used_free)
 
@@ -67,7 +67,7 @@ async def get_profile_text(user_id: int, db: Pool, bot: Bot) -> str:
         pulls_map = {}
         for r in cat_pulls:
             p_date = r['last_pull_date']
-            is_pull_today = (r['last_pull_vip_day'] == current_vip_day) and (p_date is None or (vip_started and p_date >= vip_started.date()))
+            is_pull_today = (r['last_pull_vip_day'] == current_vip_day) and (p_date is not None and vip_started and p_date >= vip_started.date())
             pulls_map[r['category']] = {
                 "photo": r['photo_pulls_today'] if is_pull_today else 0,
                 "video": r['video_pulls_today'] if is_pull_today else 0

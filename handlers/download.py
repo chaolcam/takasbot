@@ -101,7 +101,7 @@ async def select_download_type(call: CallbackQuery, state: FSMContext, db: Pool)
             current_vip_day = int((now - user['vip_started_at']).total_seconds() / 86400)
             
         free_date = user['last_free_pull_date']
-        is_free_today = (user['last_free_pull_day'] == current_vip_day) and (free_date is None or (user['vip_started_at'] and free_date >= user['vip_started_at'].date()))
+        is_free_today = (user['last_free_pull_day'] == current_vip_day) and (free_date is not None and user['vip_started_at'] and free_date >= user['vip_started_at'].date())
         used_free = user['free_pulls_today'] if is_free_today else 0
         available_free = max(0, 10 - used_free) if is_vip else 0
         
@@ -160,7 +160,7 @@ async def execute_bulk_download(message_or_call, user_id: int, amount: int, cate
             current_vip_day = int((now - user['vip_started_at']).total_seconds() / 86400)
             
         free_date = user['last_free_pull_date']
-        is_free_today = (user['last_free_pull_day'] == current_vip_day) and (free_date is None or (user['vip_started_at'] and free_date >= user['vip_started_at'].date()))
+        is_free_today = (user['last_free_pull_day'] == current_vip_day) and (free_date is not None and user['vip_started_at'] and free_date >= user['vip_started_at'].date())
         used_free = user['free_pulls_today'] if is_free_today else 0
         available_free = max(0, 10 - used_free) if is_vip else 0
         
@@ -208,7 +208,7 @@ async def execute_bulk_download(message_or_call, user_id: int, amount: int, cate
             else:
                 await message_or_call.answer(msg)
                 
-            actual_free_used = min(actual_fetched, available_free)
+        actual_free_used = min(actual_fetched, available_free)
         actual_tokens_used = actual_fetched - actual_free_used
         total_token_cost = actual_tokens_used * cost_per_item
         
@@ -217,7 +217,7 @@ async def execute_bulk_download(message_or_call, user_id: int, amount: int, cate
             await conn.execute('''
                 UPDATE users 
                 SET free_pulls_today = CASE 
-                        WHEN last_free_pull_day = $2 AND (last_free_pull_date IS NULL OR last_free_pull_date >= $4) 
+                        WHEN last_free_pull_day = $2 AND (last_free_pull_date IS NOT NULL AND last_free_pull_date >= $4) 
                         THEN free_pulls_today + $3 
                         ELSE $3 
                     END,
