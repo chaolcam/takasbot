@@ -11,7 +11,14 @@ async def init_connection(conn):
 
 async def create_pool(db_url: str):
     logger.info("Veritabanı bağlantı havuzu oluşturuluyor...")
-    return await asyncpg.create_pool(db_url, init=init_connection)
+    return await asyncpg.create_pool(
+        db_url,
+        init=init_connection,
+        min_size=0,                          # boşta bağlantı tutma -> Neon uykuya geçebilsin
+        max_size=5,
+        max_inactive_connection_lifetime=60, # 60 sn boşta kalan bağlantıyı kapat
+        statement_cache_size=0,              # Neon pooler (PgBouncer) uyumluluğu
+    )
 
 async def init_db(pool):
     async with pool.acquire() as conn:
