@@ -76,12 +76,14 @@ async def update_report_card(bot, pool, message_id):
             LEFT JOIN media_reports r ON r.message_id = c.message_id
             WHERE c.message_id = $1 GROUP BY c.message_id, m.category, m.uploader_id, m.is_available, u.warnings, u.is_banned
         ''', message_id)
+        history = await conn.fetch('''SELECT reason,approved,actor,reversed_at FROM report_decisions
+            WHERE message_id=$1 ORDER BY id DESC LIMIT 5''', message_id)
     if not case:
         return
     import html
     category = html.escape(case['category'] or '-')
     status = 'Silindi' if case['status'] == 'deleted' else ('Yayında' if case['is_available'] else 'Gönderimi durduruldu')
-    action_names = {'auto_hidden': '5 şikâyetle otomatik durduruldu', 'auto_pedo': 'Ciddi şikâyetle geçici durduruldu',
+    action_names = {'auto_pedo': 'Ciddi şikâyetle geçici durduruldu', 'threshold_removed': 'Eski otomatik durdurma kaldırıldı', 'undo': 'Karar geri alındı',
                     'hide': 'Yönetici durdurdu', 'restore': 'Yönetici yeniden açtı', 'delete': 'Yönetici kalıcı silme istedi',
                     'approved_cat': 'Kategori düzeltildi', 'rejected_cat': 'Kategori şikâyeti reddedildi',
                     'approved_spam': 'Spam şikâyeti onaylandı', 'rejected_spam': 'Spam şikâyeti reddedildi',
@@ -92,11 +94,14 @@ async def update_report_card(bot, pool, message_id):
     text = (f"🚨 <b>İçerik şikâyetleri</b>\n\n"
             f"🆔 İçerik: <code>{message_id}</code>\n"
             f"📂 Kategori: {category}\n👤 Yükleyen: <code>{case['uploader_id'] or 0}</code>\n"
-            f"📊 Farklı kullanıcı: <b>{case['reports']}</b>\n"
-            f"📌 Şikâyet sebepleri: İstismar {case['pedo']} · Yanlış kategori {case['cat']} · Spam/kalitesiz {case['spam']}\n"
+            f"📌 Bekleyen sebepler: {', '.join(label for key, label in [('pedo', 'İstismar'), ('cat', 'Yanlış kategori'), ('spam', 'Spam/kalitesiz')] if case[key]) or 'Yok'}\n"
             f"⚠️ Kullanıcı uyarısı: {case['warnings'] or 0}/5 · {'Banlı' if case['is_banned'] else 'Banlı değil'}\n"
             f"Durum: <b>{status}</b>\n"
             f"Son karar: <b>{last_action}</b>{actor}{action_time}")
+    if history:
+        labels = {'cat': 'Kategori', 'spam': 'Spam', 'pedo': 'İstismar'}
+        lines = [f"{labels.get(d['reason'], 'Şikâyet')}: {'geri alındı' if d['reversed_at'] else ('onaylandı' if d['approved'] else 'reddedildi')} · <code>{d['actor']}</code>" for d in history]
+        text += '\n📋 <b>Kararlar:</b>\n' + '\n'.join(lines)
     if case['status'] == 'deleted':
         delete_state = {'done': 'Arşivden silindi', 'failed': 'Arşivden silinemedi; kontrol gerekiyor'}.get(case['delete_status'], 'Arşivden silinmesi bekleniyor')
         text += f'\n🗑 {delete_state}'
@@ -110,13 +115,7 @@ async def update_report_card(bot, pool, message_id):
             decisions.append([InlineKeyboardButton(text=f'✅ {label} onayla', callback_data=f'decision_ok_{reason}_{message_id}'),
                               InlineKeyboardButton(text=f'❌ {label} reddet', callback_data=f'decision_no_{reason}_{message_id}')])
     markup = InlineKeyboardMarkup(inline_keyboard=decisions + [
-        [InlineKeyboardButton(text='⏸ Gönderimi durdur', callback_data=f'case_hide_{message_id}'),
-         InlineKeyboardButton(text='▶️ Yeniden yayına al', callback_data=f'case_restore_{message_id}')],
-        [InlineKeyboardButton(text='🗑 Kalıcı sil', callback_data=f'case_delete_{message_id}')],
-        [InlineKeyboardButton(text='↩️ Uyarıyı kaldır' if case['warning_applied'] else '⚠️ Kullanıcıyı uyar',
-                              callback_data=f"case_{'unwarn' if case['warning_applied'] else 'warn'}_{message_id}"),
-         InlineKeyboardButton(text='🔓 Ban kaldır' if case['is_banned'] else '🚫 Kullanıcıyı banla',
-                              callback_data=f"case_{'unban' if case['is_banned'] else 'ban'}_{message_id}")],
+        [InlineKeyboardButton(text='🔐 Yönetici işlemleri', callback_data=f'case_admin_{message_id}')],
     ])
     text_only = bool(case['pedo']) or case['last_action'] == 'approved_pedo'
     if text_only:

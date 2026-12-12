@@ -124,6 +124,12 @@ async def init_db(pool):
         await conn.execute('ALTER TABLE report_cases ADD COLUMN IF NOT EXISTS warning_applied BOOLEAN NOT NULL DEFAULT FALSE')
         await conn.execute('ALTER TABLE report_cases ADD COLUMN IF NOT EXISTS manual_hidden BOOLEAN NOT NULL DEFAULT FALSE')
         await conn.execute('ALTER TABLE report_cases ADD COLUMN IF NOT EXISTS card_is_text BOOLEAN NOT NULL DEFAULT FALSE')
+        await conn.execute('''CREATE TABLE IF NOT EXISTS report_decisions (
+            id BIGSERIAL PRIMARY KEY, message_id BIGINT NOT NULL, reason TEXT NOT NULL,
+            approved BOOLEAN NOT NULL, actor BIGINT NOT NULL, previous_category TEXT,
+            new_category TEXT, warning_added BOOLEAN NOT NULL DEFAULT FALSE,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), reversed_at TIMESTAMPTZ, reversed_by BIGINT
+        )''')
         await conn.execute("UPDATE report_cases SET manual_hidden = TRUE WHERE last_action = 'hide' AND NOT manual_hidden")
         await conn.execute('''UPDATE report_cases c SET uploader_id = m.uploader_id
             FROM media_hashes m WHERE c.message_id = m.message_id AND c.uploader_id IS NULL''')
@@ -266,6 +272,30 @@ async def init_db(pool):
             CREATE TABLE IF NOT EXISTS app_migrations (
                 migration_key TEXT PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
             )
+        ''')
+        # Remove the retired five-report threshold once, preserving manual and sensitive holds.
+        await conn.execute('''WITH applied AS (
+                INSERT INTO app_migrations (migration_key) VALUES ('remove_five_report_hold_v1')
+                ON CONFLICT DO NOTHING RETURNING 1
+            ), restored AS (
+                UPDATE media_hashes m SET is_available=TRUE FROM report_cases c
+                WHERE c.message_id=m.message_id AND c.last_action='auto_hidden' AND NOT c.manual_hidden
+                  AND EXISTS (SELECT 1 FROM applied)
+                  AND NOT EXISTS (SELECT 1 FROM media_reports r WHERE r.message_id=c.message_id AND r.active AND r.reason='pedo')
+                RETURNING m.message_id
+            ), cases AS (
+                UPDATE report_cases c SET status='restored',last_action='threshold_removed',updated_at=NOW()
+                FROM restored r WHERE c.message_id=r.message_id RETURNING c.message_id
+            )
+            INSERT INTO background_jobs(job_key,kind,payload,priority)
+            SELECT 'report:'||message_id::text,'report_card',jsonb_build_object('message_id',message_id),0 FROM cases
+            ON CONFLICT(job_key) DO UPDATE SET generation=background_jobs.generation+1,
+                status=CASE WHEN background_jobs.status='running' THEN 'running' ELSE 'pending' END,run_after=NOW(),attempts=0
+        ''')
+        await conn.execute('''INSERT INTO report_decisions(message_id,reason,approved,actor,created_at)
+            SELECT c.message_id,split_part(c.last_action,'_',2),c.last_action LIKE 'approved_%',COALESCE(c.decided_by,0),COALESCE(c.decided_at,NOW())
+            FROM report_cases c WHERE c.last_action IN ('approved_cat','rejected_cat','approved_spam','rejected_spam','approved_pedo','rejected_pedo')
+            AND NOT EXISTS(SELECT 1 FROM report_decisions d WHERE d.message_id=c.message_id)
         ''')
         await conn.execute('''
             CREATE TABLE IF NOT EXISTS points_orders (

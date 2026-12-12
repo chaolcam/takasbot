@@ -37,7 +37,7 @@ def report_call(user):
 
 
 class FlowsTest(unittest.IsolatedAsyncioTestCase):
-    async def test_five_unique_reports_hide_and_notify_once(self):
+    async def test_five_unique_reports_do_not_hide(self):
         conn = ReportConn()
         with patch.object(moderation, 'enqueue', AsyncMock()) as queue:
             for user in (1, 2, 3, 4):
@@ -46,9 +46,9 @@ class FlowsTest(unittest.IsolatedAsyncioTestCase):
             await moderation.handle_report_reason(report_call(1), Pool(conn))
             self.assertTrue(conn.available)
             await moderation.handle_report_reason(report_call(5), Pool(conn))
-            self.assertFalse(conn.available)
+            self.assertTrue(conn.available)
             self.assertEqual(len(conn.users), 5)
-            self.assertEqual(sum(c.args[2] == 'user_notice' for c in queue.await_args_list), 1)
+            self.assertEqual(sum(c.args[2] == 'user_notice' for c in queue.await_args_list), 0)
 
     async def test_unseen_user_cannot_report(self):
         conn = ReportConn()
@@ -62,6 +62,15 @@ class FlowsTest(unittest.IsolatedAsyncioTestCase):
     async def test_moderation_requires_role(self):
         conn = SimpleNamespace(fetchval=AsyncMock(return_value=False))
         event = SimpleNamespace(data='case_delete_44', from_user=SimpleNamespace(id=789), answer=AsyncMock(), message=SimpleNamespace(chat=SimpleNamespace(id=moderation.config.LOG_CHANNEL_ID)))
+        handler = AsyncMock()
+        with patch.object(moderation.config, 'ADMIN_ID', 999):
+            await ModeratorGuard()(handler, event, {'db': Pool(conn)})
+        handler.assert_not_awaited()
+        event.answer.assert_awaited_once()
+
+    async def test_moderator_cannot_use_owner_controls(self):
+        conn = SimpleNamespace(fetchval=AsyncMock(return_value=True))
+        event = SimpleNamespace(data='case_admin_44', from_user=SimpleNamespace(id=789), answer=AsyncMock(), message=SimpleNamespace(chat=SimpleNamespace(id=moderation.config.LOG_CHANNEL_ID)))
         handler = AsyncMock()
         with patch.object(moderation.config, 'ADMIN_ID', 999):
             await ModeratorGuard()(handler, event, {'db': Pool(conn)})

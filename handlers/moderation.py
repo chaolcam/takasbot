@@ -24,12 +24,14 @@ router = Router()
 class ModeratorGuard(BaseMiddleware):
     async def __call__(self, handler, event, data):
         action = event.data or ""
-        if action.startswith(("case_", "decision_", "casecat_")) and (not event.message or event.message.chat.id != config.LOG_CHANNEL_ID):
+        if action.startswith(("case_", "decision_", "casecat_", "recover_", "undo_")) and (not event.message or event.message.chat.id != config.LOG_CHANNEL_ID):
             return await event.answer("Bu işlem yalnızca yönetici kanalında kullanılabilir.", show_alert=True)
         if action == "admin_delete_media" and (not event.message or event.message.chat.id != config.CONTENT_GROUP_ID):
             return await event.answer("Bu işlem yalnızca içerik arşivinde kullanılabilir.", show_alert=True)
-        protected = ("admrep_", "admcat_", "admin_delete_media", "app_", "rej_", "appg_", "rejg_", "case_", "decision_", "casecat_")
+        protected = ("admrep_", "admcat_", "admin_delete_media", "app_", "rej_", "appg_", "rejg_", "case_", "decision_", "casecat_", "recover_", "undo_")
         if action.startswith(protected) and event.from_user.id != config.ADMIN_ID:
+            if action.startswith(('case_', 'recover_', 'undo_', 'admin_delete_media')) and not action.startswith('case_menu_'):
+                return await event.answer('Bu işlem yalnızca bot sahibine açıktır.', show_alert=True)
             async with data["db"].acquire() as conn:
                 is_mod = await conn.fetchval("SELECT is_mod FROM users WHERE user_id = $1", event.from_user.id)
             if not is_mod:
@@ -78,15 +80,14 @@ async def handle_report_reason(call: CallbackQuery, db: Pool):
             ''', message_id, user_id, reason)
             if not inserted:
                 return await call.answer("Bu içerik için şikâyetiniz zaten kayıtlı.", show_alert=True)
-            count = await conn.fetchval('SELECT COUNT(*) FROM media_reports WHERE message_id = $1 AND active', message_id)
-            if count >= 5 or reason == 'pedo':
+            if reason == 'pedo':
                 if media['is_available'] and media['uploader_id']:
                     await enqueue(conn, f'report-notify:{message_id}', 'user_notice', {
                         'user_id': media['uploader_id'],
                         'text': 'Yüklediğiniz bir içeriğin gönderimi, alınan şikâyetler nedeniyle inceleme için geçici olarak durduruldu.'
                     })
                 await conn.execute('UPDATE media_hashes SET is_available = FALSE WHERE message_id = $1', message_id)
-                await conn.execute("UPDATE report_cases SET status = 'hidden', last_action = CASE WHEN last_action = 'hide' THEN 'hide' WHEN $2 THEN 'auto_pedo' ELSE 'auto_hidden' END, decided_by = NULL, decided_at = NOW(), updated_at = NOW() WHERE message_id = $1", message_id, reason == 'pedo')
+                await conn.execute("UPDATE report_cases SET status = 'hidden', last_action = 'auto_pedo', decided_by = NULL, decided_at = NOW(), updated_at = NOW() WHERE message_id = $1", message_id)
             await enqueue(conn, f'report:{message_id}', 'report_card', {'message_id': message_id})
     await call.answer("Şikâyetiniz kaydedildi. Teşekkürler.", show_alert=True)
     try:
@@ -98,20 +99,52 @@ async def handle_report_reason(call: CallbackQuery, db: Pool):
 @router.callback_query(F.data.startswith("case_"))
 async def process_report_case(call: CallbackQuery, db: Pool):
     parts = call.data.split("_")
-    if len(parts) != 3 or parts[1] not in ("hide", "restore", "delete", "erase", "preview", "warn", "unwarn", "ban", "unban", "menu") or not parts[2].isdigit():
+    if len(parts) != 3 or parts[1] not in ("hide", "restore", "delete", "erase", "preview", "warn", "unwarn", "ban", "unban", "menu", "admin", "history") or not parts[2].isdigit():
         return await call.answer("Geçersiz işlem.", show_alert=True)
     action, message_id = parts[1], int(parts[2])
     if action == 'menu':
         async with db.acquire() as conn:
             await enqueue(conn, f'report:{message_id}', 'report_card', {'message_id': message_id})
         return await call.answer('Şikâyet kartı yenileniyor.')
+    if action == 'admin':
+        async with db.acquire() as conn:
+            case = await conn.fetchrow('SELECT warning_applied,uploader_id FROM report_cases WHERE message_id=$1', message_id)
+            banned = await conn.fetchval('SELECT is_banned FROM users WHERE user_id=$1', case['uploader_id']) if case and case['uploader_id'] else False
+        if not case:
+            return await call.answer('Şikâyet kaydı bulunamadı.', show_alert=True)
+        buttons = InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text='⏸ Gönderimi durdur', callback_data=f'case_hide_{message_id}'), InlineKeyboardButton(text='📤 Geri yükle', callback_data=f'case_restore_{message_id}')],
+            [InlineKeyboardButton(text='↩️ Uyarıyı kaldır' if case['warning_applied'] else '⚠️ Uyar', callback_data=f"case_{'unwarn' if case['warning_applied'] else 'warn'}_{message_id}"), InlineKeyboardButton(text='🔓 Ban kaldır' if banned else '🚫 Banla', callback_data=f"case_{'unban' if banned else 'ban'}_{message_id}")],
+            [InlineKeyboardButton(text='📋 Kararları geri al', callback_data=f'case_history_{message_id}')],
+            [InlineKeyboardButton(text='🔙 Şikâyet kartı', callback_data=f'case_menu_{message_id}')],
+        ])
+        await call.message.edit_reply_markup(reply_markup=buttons)
+        return await call.answer('Yönetici işlemleri')
+    if action == 'history':
+        async with db.acquire() as conn:
+            decisions = await conn.fetch('SELECT id, reason, approved FROM report_decisions WHERE message_id=$1 AND reversed_at IS NULL ORDER BY id DESC LIMIT 15', message_id)
+        labels = {'cat': 'Kategori', 'spam': 'Spam', 'pedo': 'İstismar'}
+        buttons = [[InlineKeyboardButton(text=f"↩️ {labels.get(d['reason'], d['reason'])} {'onayı' if d['approved'] else 'reddi'} #{d['id']}", callback_data=f"undo_{d['id']}_{message_id}")] for d in decisions]
+        buttons.append([InlineKeyboardButton(text='🔙 Yönetim', callback_data=f'case_admin_{message_id}')])
+        await call.message.edit_reply_markup(reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons))
+        return await call.answer('Geri alınacak kararı seçin.' if decisions else 'Geri alınacak kayıtlı karar yok.')
+    if action == 'restore':
+        async with db.acquire() as conn:
+            media = await conn.fetchrow('SELECT main_category FROM media_hashes WHERE message_id=$1', message_id)
+        if not media:
+            return await call.answer('İçerik arşivde mevcut değil; eski silinmiş dosyalar geri getirilemeyebilir.', show_alert=True)
+        cats = get_sub_categories(media['main_category'])
+        buttons = [[InlineKeyboardButton(text=cat, callback_data=f'recover_{i}_{message_id}')] for i, cat in enumerate(cats)]
+        buttons.append([InlineKeyboardButton(text='🔙 Yönetim', callback_data=f'case_admin_{message_id}')])
+        await call.message.edit_reply_markup(reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons))
+        return await call.answer('İçeriğin yayınlanacağı kategoriyi seçin.')
     if action == 'delete':
         buttons = InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text='🗑 Evet, kalıcı sil', callback_data=f'case_erase_{message_id}')],
+            [InlineKeyboardButton(text='⏸ Evet, gönderimi durdur', callback_data=f'case_erase_{message_id}')],
             [InlineKeyboardButton(text='🔙 Vazgeç', callback_data=f'case_menu_{message_id}')],
         ])
         await call.message.edit_reply_markup(reply_markup=buttons)
-        return await call.answer('İçerik kalıcı silinecek; onaylayın.', show_alert=True)
+        return await call.answer('İçeriğin gönderimi durdurulacak; onaylayın.', show_alert=True)
     if action in ('warn', 'unwarn', 'ban', 'unban'):
         return await moderate_case_user(call, db, message_id, action)
     if action == 'preview':
@@ -126,18 +159,10 @@ async def process_report_case(call: CallbackQuery, db: Pool):
             if not media:
                 return await call.answer("İçerik arşivde bulunmuyor.", show_alert=True)
             if action == 'erase':
-                await conn.execute("INSERT INTO blocked_media_hashes (file_hash, reason) VALUES ($1, 'moderator') ON CONFLICT DO NOTHING", media['file_hash'])
-                await conn.execute("WITH removed AS (DELETE FROM media_hashes WHERE message_id = $1 RETURNING file_hash) INSERT INTO blocked_media_hashes (file_hash, reason) SELECT file_hash, 'removed' FROM removed ON CONFLICT DO NOTHING", message_id)
-                await enqueue(conn, f'delete:{message_id}', 'delete_archive', {'message_id': message_id})
-                status = 'deleted'
-                action = 'delete'
-            elif action == 'restore':
-                blocked = await conn.fetchval("SELECT COUNT(*) >= 5 OR COUNT(*) FILTER (WHERE reason = 'pedo') > 0 FROM media_reports WHERE message_id = $1 AND active", message_id)
-                if blocked:
-                    return await call.answer('Önce bekleyen şikâyetleri inceleyin.', show_alert=True)
-                await conn.execute('UPDATE media_hashes SET is_available = TRUE WHERE message_id = $1', message_id)
-                await conn.execute('UPDATE report_cases SET manual_hidden = FALSE WHERE message_id = $1', message_id)
-                status = 'restored'
+                await conn.execute('UPDATE media_hashes SET is_available = FALSE WHERE message_id = $1', message_id)
+                await conn.execute('UPDATE report_cases SET manual_hidden = TRUE WHERE message_id = $1', message_id)
+                status = 'hidden'
+                action = 'hide'
             else:
                 await conn.execute('UPDATE media_hashes SET is_available = FALSE WHERE message_id = $1', message_id)
                 await conn.execute('UPDATE report_cases SET manual_hidden = TRUE WHERE message_id = $1', message_id)
@@ -174,6 +199,66 @@ async def choose_report_category(call: CallbackQuery, db: Pool):
     if len(parts) != 3 or not parts[1].isdigit() or not parts[2].isdigit():
         return await call.answer('Geçersiz kategori.', show_alert=True)
     await resolve_reports(call, db, int(parts[2]), 'cat', True, int(parts[1]))
+
+
+@router.callback_query(F.data.startswith('recover_'))
+async def recover_content(call: CallbackQuery, db: Pool):
+    if call.from_user.id != config.ADMIN_ID:
+        return await call.answer('Bu işlem yalnızca bot sahibine açıktır.', show_alert=True)
+    parts = call.data.split('_')
+    if len(parts) != 3 or not parts[1].isdigit() or not parts[2].isdigit():
+        return await call.answer('Geçersiz seçim.', show_alert=True)
+    index, message_id = int(parts[1]), int(parts[2])
+    async with db.acquire() as conn:
+        async with conn.transaction():
+            media = await conn.fetchrow('SELECT main_category FROM media_hashes WHERE message_id=$1 FOR UPDATE', message_id)
+            if not media:
+                return await call.answer('Arşivde geri yüklenecek içerik bulunamadı.', show_alert=True)
+            if await conn.fetchval("SELECT EXISTS(SELECT 1 FROM media_reports WHERE message_id=$1 AND active AND reason='pedo')", message_id):
+                return await call.answer('Önce bekleyen hassas şikâyeti değerlendirin.', show_alert=True)
+            cats = get_sub_categories(media['main_category'])
+            if index >= len(cats):
+                return await call.answer('Geçersiz kategori.', show_alert=True)
+            await conn.execute('UPDATE media_hashes SET category=$2,is_available=TRUE WHERE message_id=$1', message_id, cats[index])
+            await conn.execute("UPDATE report_cases SET manual_hidden=FALSE,status='restored',last_action='restore',decided_by=$2,decided_at=NOW() WHERE message_id=$1", message_id, call.from_user.id)
+            await enqueue(conn, f'report:{message_id}', 'report_card', {'message_id': message_id})
+    await call.answer('İçerik seçilen kategoride yayına açıldı.', show_alert=True)
+
+
+@router.callback_query(F.data.startswith('undo_'))
+async def undo_report_decision(call: CallbackQuery, db: Pool):
+    if call.from_user.id != config.ADMIN_ID:
+        return await call.answer('Bu işlem yalnızca bot sahibine açıktır.', show_alert=True)
+    parts = call.data.split('_')
+    if len(parts) != 3 or not parts[1].isdigit() or not parts[2].isdigit():
+        return await call.answer('Geçersiz karar.', show_alert=True)
+    decision_id, message_id = int(parts[1]), int(parts[2])
+    async with db.acquire() as conn:
+        async with conn.transaction():
+            media = await conn.fetchrow('SELECT category FROM media_hashes WHERE message_id=$1 FOR UPDATE', message_id)
+            case = await conn.fetchrow('SELECT uploader_id,warning_applied FROM report_cases WHERE message_id=$1 FOR UPDATE', message_id)
+            decision = await conn.fetchrow('SELECT * FROM report_decisions WHERE id=$1 AND message_id=$2 FOR UPDATE', decision_id, message_id)
+            if not case or not decision or decision['reversed_at']:
+                return await call.answer('Karar bulunamadı veya zaten geri alınmış.', show_alert=True)
+            if await conn.fetchval('SELECT EXISTS(SELECT 1 FROM report_decisions WHERE message_id=$1 AND reason=$2 AND id>$3 AND reversed_at IS NULL)', message_id, decision['reason'], decision_id):
+                return await call.answer('Önce bu sebebe ait daha yeni kararı geri alın.', show_alert=True)
+            if media and decision['reason'] == 'cat' and decision['approved']:
+                if decision['previous_category'] is None:
+                    return await call.answer('Eski kategori kaydedilmemiş; geri yükle menüsünden kategoriyi seçin.', show_alert=True)
+                if media['category'] != decision['new_category']:
+                    return await call.answer('Kategori daha sonra değiştirilmiş; otomatik geri alınamaz.', show_alert=True)
+                await conn.execute('UPDATE media_hashes SET category=$2 WHERE message_id=$1', message_id, decision['previous_category'])
+            if decision['warning_added'] and case['warning_applied']:
+                await conn.execute('UPDATE users SET warnings=GREATEST(0,COALESCE(warnings,0)-1) WHERE user_id=$1', case['uploader_id'])
+                await conn.execute('UPDATE report_cases SET warning_applied=FALSE WHERE message_id=$1', message_id)
+            await conn.execute('UPDATE report_decisions SET reversed_at=NOW(),reversed_by=$2 WHERE id=$1', decision_id, call.from_user.id)
+            if media:
+                await conn.execute("UPDATE media_reports SET active=TRUE,decision=NULL WHERE message_id=$1 AND reason=$2 AND decision=$3", message_id, decision['reason'], 'approved' if decision['approved'] else 'rejected')
+                if decision['reason'] == 'pedo':
+                    await conn.execute('UPDATE media_hashes SET is_available=FALSE WHERE message_id=$1', message_id)
+            await conn.execute("UPDATE report_cases SET last_action='undo',decided_by=$2,decided_at=NOW() WHERE message_id=$1", message_id, call.from_user.id)
+            await enqueue(conn, f'report:{message_id}', 'report_card', {'message_id': message_id})
+    await call.answer('Karar geri alındı. İade edilen jetonlar korunur; ban ayrıca yönetilir.', show_alert=True)
 
 
 async def resolve_reports(call, db, message_id, reason, approved, category_index=None):
@@ -213,30 +298,41 @@ async def resolve_reports(call, db, message_id, reason, approved, category_index
                     text += ' İlgili içerik türünde 1 jeton hesabınıza eklendi.'
                 await enqueue(conn, f'decision-notice:{message_id}:{report["user_id"]}:{uuid.uuid4().hex}', 'user_notice', {'user_id': report['user_id'], 'text': text})
             action = ('approved_' if approved else 'rejected_') + reason
+            warning_added = False
             if approved and reason in ('spam', 'pedo'):
                 uploader = await conn.fetchrow('SELECT warnings,is_banned FROM users WHERE user_id=$1 FOR UPDATE', media['uploader_id'])
                 if uploader:
                     warnings = uploader['warnings'] or 0
                     if reason == 'spam' and not case['warning_applied']:
                         warnings += 1
+                        warning_added = True
                         await conn.execute('UPDATE report_cases SET warning_applied=TRUE WHERE message_id=$1', message_id)
                     banned = bool(uploader['is_banned']) or reason == 'pedo' or warnings >= 5
                     await conn.execute('UPDATE users SET warnings=$2,is_banned=$3 WHERE user_id=$1', media['uploader_id'], warnings, banned)
                     notice = '🚫 İçeriğiniz hakkında şikâyet onaylandı ve hesabınız yasaklandı.' if reason == 'pedo' else f'⚠️ İçeriğiniz spam/kalitesiz bulundu ve kaldırıldı. Uyarı: {warnings}/5.' + (' Hesabınız yasaklandı.' if banned else '')
                     await enqueue(conn, f'uploader-decision:{message_id}:{uuid.uuid4().hex}', 'user_notice', {'user_id': media['uploader_id'], 'text': notice})
-                await conn.execute("INSERT INTO blocked_media_hashes (file_hash,reason) VALUES ($1,$2) ON CONFLICT DO NOTHING", media['file_hash'], reason)
-                await conn.execute('DELETE FROM media_hashes WHERE message_id=$1', message_id)
-                remaining = await conn.fetch('SELECT user_id FROM media_reports WHERE message_id=$1 AND active', message_id)
-                await conn.execute("UPDATE media_reports SET active=FALSE, decision='content_removed' WHERE message_id=$1 AND active", message_id)
+                if reason == 'pedo':
+                    await conn.execute("INSERT INTO blocked_media_hashes (file_hash,reason) VALUES ($1,$2) ON CONFLICT DO NOTHING", media['file_hash'], reason)
+                    await conn.execute('DELETE FROM media_hashes WHERE message_id=$1', message_id)
+                    await enqueue(conn, f'delete:{message_id}', 'delete_archive', {'message_id': message_id})
+                    status = 'deleted'
+                else:
+                    await conn.execute('UPDATE media_hashes SET is_available=FALSE WHERE message_id=$1', message_id)
+                    await conn.execute('UPDATE report_cases SET manual_hidden=TRUE WHERE message_id=$1', message_id)
+                    status = 'hidden'
+                remaining = await conn.fetch("SELECT user_id FROM media_reports WHERE message_id=$1 AND active AND (reason<>'pedo' OR $2='pedo')", message_id, reason)
+                await conn.execute("UPDATE media_reports SET active=FALSE, decision='content_removed' WHERE message_id=$1 AND active AND (reason<>'pedo' OR $2='pedo')", message_id, reason)
                 for other in remaining:
                     await enqueue(conn, f'closed-notice:{message_id}:{other["user_id"]}:{uuid.uuid4().hex}', 'user_notice', {'user_id': other['user_id'], 'text': 'ℹ️ Şikâyet ettiğiniz içerik kaldırıldığı için bekleyen şikâyetiniz kapatıldı.'})
-                await enqueue(conn, f'delete:{message_id}', 'delete_archive', {'message_id': message_id})
-                status = 'deleted'
             else:
-                pending = await conn.fetchrow("SELECT COUNT(*) AS total, COUNT(*) FILTER (WHERE reason='pedo') AS pedo FROM media_reports WHERE message_id=$1 AND active", message_id)
-                available = not case['manual_hidden'] and pending['total'] < 5 and pending['pedo'] == 0
+                pending = await conn.fetchval("SELECT EXISTS(SELECT 1 FROM media_reports WHERE message_id=$1 AND active AND reason='pedo')", message_id)
+                available = not case['manual_hidden'] and not pending
                 await conn.execute('UPDATE media_hashes SET is_available=$2 WHERE message_id=$1', message_id, available)
                 status = 'open' if available else 'hidden'
+            await conn.execute('''INSERT INTO report_decisions (message_id,reason,approved,actor,previous_category,new_category,warning_added)
+                VALUES ($1,$2,$3,$4,$5,$6,$7)''', message_id, reason, approved, call.from_user.id,
+                old_category if reason == 'cat' and approved else None,
+                category if reason == 'cat' and approved else None, warning_added)
             await conn.execute('UPDATE report_cases SET status=$2,last_action=$3,decided_by=$4,decided_at=NOW(),updated_at=NOW() WHERE message_id=$1', message_id, status, action, call.from_user.id)
             await enqueue(conn, f'report:{message_id}', 'report_card', {'message_id': message_id})
     await call.answer('Karar kaydedildi.', show_alert=True)
@@ -306,18 +402,13 @@ async def admin_delete_media(call: CallbackQuery, db: Pool):
             media = await conn.fetchrow('SELECT uploader_id, media_type, main_category FROM media_hashes WHERE message_id = $1 FOR UPDATE', message_id)
             if not media:
                 return await call.answer("İçerik zaten silinmiş.", show_alert=True)
-            if media:
-                uploader_id = media['uploader_id']
-                media_type = media['media_type'] or "photo"
-                main_cat = media['main_category'] or "nsfw"
-            
-                token_col = f"{main_cat}_{media_type}_tokens"
-                await conn.execute(f'UPDATE users SET {token_col} = GREATEST(0, COALESCE({token_col}, 0) - 1) WHERE user_id = $1', uploader_id)
-            
-            await conn.execute("WITH removed AS (DELETE FROM media_hashes WHERE message_id = $1 RETURNING file_hash) INSERT INTO blocked_media_hashes (file_hash, reason) SELECT file_hash, 'removed' FROM removed ON CONFLICT DO NOTHING", message_id)
-            await enqueue(conn, f'delete:{message_id}', 'delete_archive', {'message_id': message_id})
+            await conn.execute('UPDATE media_hashes SET is_available=FALSE WHERE message_id=$1', message_id)
+            await conn.execute("""INSERT INTO report_cases (message_id,uploader_id,status,manual_hidden,last_action,decided_by,decided_at)
+                VALUES ($1,$2,'hidden',TRUE,'hide',$3,NOW()) ON CONFLICT (message_id) DO UPDATE
+                SET manual_hidden=TRUE,status='hidden',last_action='hide',decided_by=$3,decided_at=NOW()""", message_id, media['uploader_id'], call.from_user.id)
+            await enqueue(conn, f'report:{message_id}', 'report_card', {'message_id': message_id})
 
-    await call.answer("✅ İçerik gönderimden kaldırıldı; arşivden silme sıraya alındı.", show_alert=True)
+    await call.answer("✅ İçeriğin gönderimi durduruldu; arşivde korundu.", show_alert=True)
 
 # --- ADMİN ONAY İŞLEMLERİ (ÖN ONAY SİSTEMİ) ---
 @router.callback_query(F.data.startswith("app_"))

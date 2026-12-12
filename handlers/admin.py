@@ -42,14 +42,14 @@ async def cmd_admin_help(message: Message, db: Pool):
         "🔸 <b>Moderasyon & Kullanıcı İşlemleri</b>\n"
         "<code>/incele [ID]</code> - Kullanıcının tüm detaylı istatistiklerini (jeton, yükleme, son işlemler) gösterir.\n"
         "<code>/listele</code> - Sistemdeki en çok jetona, yıldıza sahip olanları ve VIP üyeleri listeler.\n"
-        "<code>/ban [ID]</code> - Kullanıcıyı süresiz yasaklar.\n"
-        "<code>/unban [ID]</code> - Kullanıcının yasağını açar ve uyarılarını sıfırlar.\n"
-        "<code>/warn [ID]</code> - Kullanıcıya 1 uyarı verir. (5 uyarı = Otomatik Ban)\n"
-        "<code>/unwarn [ID]</code> - Kullanıcının 1 uyarısını siler.\n"
     )
     
     if is_admin:
         help_text += (
+            "<code>/ban [ID]</code> - Kullanıcıyı yasaklar.\n"
+            "<code>/unban [ID]</code> - Kullanıcının yasağını açar.\n"
+            "<code>/warn [ID]</code> - 1 uyarı verir. (5 uyarı = Otomatik Ban)\n"
+            "<code>/unwarn [ID]</code> - 1 uyarıyı siler.\n"
             "<code>/mod [ID]</code> - Kullanıcıyı moderatör yapar.\n"
             "<code>/unmod [ID]</code> - Kullanıcının moderatörlüğünü alır.\n\n"
             "🔸 <b>Ödül & Satış İşlemleri (Sadece Admin)</b>\n"
@@ -352,7 +352,7 @@ async def cmd_setup_topics(message: Message, db: Pool):
 
 @router.message(Command("ban"))
 async def cmd_ban(message: Message, db: Pool):
-    if not await is_mod_or_owner(message, db): return
+    if not is_owner(message): return
     args = message.text.split()
     target_id = extract_target_id(message, args)
     if not target_id:
@@ -372,7 +372,7 @@ async def cmd_ban(message: Message, db: Pool):
 
 @router.message(Command("unban"))
 async def cmd_unban(message: Message, db: Pool):
-    if not await is_mod_or_owner(message, db): return
+    if not is_owner(message): return
     args = message.text.split()
     target_id = extract_target_id(message, args)
     if not target_id:
@@ -389,7 +389,7 @@ async def cmd_unban(message: Message, db: Pool):
 
 @router.message(Command("warn"))
 async def cmd_warn(message: Message, db: Pool):
-    if not await is_mod_or_owner(message, db): return
+    if not is_owner(message): return
     args = message.text.split()
     target_id = extract_target_id(message, args)
     if not target_id:
@@ -403,7 +403,7 @@ async def cmd_warn(message: Message, db: Pool):
         if warns >= 5:
             await conn.execute('UPDATE users SET is_banned = TRUE WHERE user_id = $1', target_id)
             try:
-                await message.bot.send_message(target_id, f"❌ <b>Hesabınız Yasaklandı!</b>\n\n<b>Uyarı Sebebi:</b> {reason}\n\nToplam 3/5 uyarıya ulaştığınız için hesabınız kalıcı olarak yasaklanmıştır. İtiraz için /destek kullanabilirsiniz.", parse_mode="HTML")
+                await message.bot.send_message(target_id, f"❌ <b>Hesabınız Yasaklandı!</b>\n\n<b>Uyarı Sebebi:</b> {reason}\n\nToplam 5/5 uyarıya ulaştığınız için hesabınız kalıcı olarak yasaklanmıştır. İtiraz için /destek kullanabilirsiniz.", parse_mode="HTML")
             except: pass
             await message.answer(f"⚠️ {target_id} ID'li kullanıcıya 1 uyarı eklendi. Toplam Uyarı: {warns}/5\n🚨 Kullanıcı 5 uyarı sınırını geçtiği için OTOMATİK BANLANDI!")
         else:
@@ -414,7 +414,7 @@ async def cmd_warn(message: Message, db: Pool):
 
 @router.message(Command("unwarn"))
 async def cmd_unwarn(message: Message, db: Pool):
-    if not await is_mod_or_owner(message, db): return
+    if not is_owner(message): return
     args = message.text.split()
     target_id = extract_target_id(message, args)
     if not target_id:
