@@ -5,6 +5,7 @@ from asyncpg import Pool
 import config
 import re
 import logging
+import uuid
 
 from keyboards.inline import (
     get_report_reasons_menu, 
@@ -66,7 +67,7 @@ async def handle_report_reason(call: CallbackQuery, db: Pool):
             seen = await conn.fetchval('SELECT 1 FROM user_seen_media WHERE user_id = $1 AND message_id = $2', user_id, message_id)
             if not seen:
                 return await call.answer("Yalnızca size gönderilen içeriği şikâyet edebilirsiniz.", show_alert=True)
-            await conn.execute("INSERT INTO report_cases (message_id) VALUES ($1) ON CONFLICT DO NOTHING", message_id)
+            await conn.execute("INSERT INTO report_cases (message_id, uploader_id) VALUES ($1, $2) ON CONFLICT DO NOTHING", message_id, media['uploader_id'])
             inserted = await conn.fetchval('''
                 INSERT INTO media_reports (message_id, user_id, reason, active)
                 VALUES ($1, $2, $3, TRUE)
@@ -96,9 +97,11 @@ async def handle_report_reason(call: CallbackQuery, db: Pool):
 @router.callback_query(F.data.startswith("case_"))
 async def process_report_case(call: CallbackQuery, db: Pool):
     parts = call.data.split("_")
-    if len(parts) != 3 or parts[1] not in ("hide", "restore", "delete", "preview") or not parts[2].isdigit():
+    if len(parts) != 3 or parts[1] not in ("hide", "restore", "delete", "preview", "warn", "unwarn", "ban", "unban") or not parts[2].isdigit():
         return await call.answer("Geçersiz işlem.", show_alert=True)
     action, message_id = parts[1], int(parts[2])
+    if action in ('warn', 'unwarn', 'ban', 'unban'):
+        return await moderate_case_user(call, db, message_id, action)
     if action == 'preview':
         try:
             await call.bot.copy_message(chat_id=call.message.chat.id, from_chat_id=config.CONTENT_GROUP_ID, message_id=message_id, protect_content=False)
@@ -125,6 +128,51 @@ async def process_report_case(call: CallbackQuery, db: Pool):
             await conn.execute('UPDATE report_cases SET status = $2, last_action = $3, decided_by = $4, decided_at = NOW(), updated_at = NOW() WHERE message_id = $1', message_id, status, action, call.from_user.id)
             await enqueue(conn, f'report:{message_id}', 'report_card', {'message_id': message_id})
     await call.answer("İşlem kaydedildi.", show_alert=True)
+
+
+async def moderate_case_user(call, db, message_id, action):
+    async with db.acquire() as conn:
+        async with conn.transaction():
+            case = await conn.fetchrow('SELECT uploader_id, warning_applied FROM report_cases WHERE message_id = $1 FOR UPDATE', message_id)
+            if not case or not case['uploader_id']:
+                return await call.answer('İçeriği yükleyen kullanıcı bulunamadı.', show_alert=True)
+            user_id = case['uploader_id']
+            if user_id == config.ADMIN_ID:
+                return await call.answer('Bot sahibine bu işlem uygulanamaz.', show_alert=True)
+            user = await conn.fetchrow('SELECT warnings, is_banned FROM users WHERE user_id = $1 FOR UPDATE', user_id)
+            if not user:
+                return await call.answer('Kullanıcı bulunamadı.', show_alert=True)
+            warnings = user['warnings'] or 0
+            banned = bool(user['is_banned'])
+            if action == 'warn':
+                if case['warning_applied']:
+                    return await call.answer('Bu şikâyetten zaten uyarı verilmiş.', show_alert=True)
+                warnings += 1
+                banned = banned or warnings >= 3
+                await conn.execute('UPDATE report_cases SET warning_applied = TRUE WHERE message_id = $1', message_id)
+                notice = f'⚠️ Şikâyet edilen içeriğiniz nedeniyle uyarı aldınız. Uyarı sayınız: {warnings}/3.'
+                if banned:
+                    notice += ' Hesabınız yasaklandı.'
+            elif action == 'unwarn':
+                if not case['warning_applied']:
+                    return await call.answer('Bu şikâyete ait kaldırılacak uyarı yok.', show_alert=True)
+                warnings = max(0, warnings - 1)
+                await conn.execute('UPDATE report_cases SET warning_applied = FALSE WHERE message_id = $1', message_id)
+                notice = f'✅ Şikâyete bağlı bir uyarınız kaldırıldı. Uyarı sayınız: {warnings}/3.'
+            elif action == 'ban':
+                if banned:
+                    return await call.answer('Kullanıcı zaten yasaklı.', show_alert=True)
+                banned = True
+                notice = '🚫 Şikâyet edilen içeriğiniz nedeniyle hesabınız yasaklandı.'
+            else:
+                if not banned:
+                    return await call.answer('Kullanıcı zaten yasaklı değil.', show_alert=True)
+                banned = False
+                notice = '✅ Hesabınızın yasağı kaldırıldı.'
+            await conn.execute('UPDATE users SET warnings = $2, is_banned = $3 WHERE user_id = $1', user_id, warnings, banned)
+            await enqueue(conn, f'case-notice:{message_id}:{uuid.uuid4().hex}', 'user_notice', {'user_id': user_id, 'text': notice})
+            await enqueue(conn, f'report:{message_id}', 'report_card', {'message_id': message_id})
+    await call.answer('İşlem kaydedildi. Kullanıcıya bildirim sıraya alındı.', show_alert=True)
 
 # --- MODERATÖR AKSİYONLARI ---
 @router.callback_query(F.data.startswith("admrep_"))

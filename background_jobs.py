@@ -63,20 +63,22 @@ async def fail_job(pool, job, error, delay=30, permanent=False):
 async def update_report_card(bot, pool, message_id):
     async with pool.acquire() as conn:
         case = await conn.fetchrow('''
-            SELECT c.message_id, c.card_message_id, c.status, c.last_action, c.decided_by, c.decided_at, m.category, m.uploader_id,
-                   m.is_available, COUNT(r.user_id) FILTER (WHERE r.active) AS reports,
+            SELECT c.message_id, c.card_message_id, c.status, c.last_action, c.decided_by, c.decided_at,
+                   c.warning_applied, m.category, COALESCE(c.uploader_id, m.uploader_id) AS uploader_id,
+                   u.warnings, u.is_banned, m.is_available, COUNT(r.user_id) FILTER (WHERE r.active) AS reports,
                    COUNT(r.user_id) FILTER (WHERE r.active AND r.reason = 'pedo') AS pedo,
                    COUNT(r.user_id) FILTER (WHERE r.active AND r.reason = 'cat') AS cat,
                    COUNT(r.user_id) FILTER (WHERE r.active AND r.reason = 'spam') AS spam
             FROM report_cases c LEFT JOIN media_hashes m ON m.message_id = c.message_id
+            LEFT JOIN users u ON u.user_id = COALESCE(c.uploader_id, m.uploader_id)
             LEFT JOIN media_reports r ON r.message_id = c.message_id
-            WHERE c.message_id = $1 GROUP BY c.message_id, m.category, m.uploader_id, m.is_available
+            WHERE c.message_id = $1 GROUP BY c.message_id, m.category, m.uploader_id, m.is_available, u.warnings, u.is_banned
         ''', message_id)
     if not case:
         return
     import html
     category = html.escape(case['category'] or '-')
-    status = 'Yayında' if case['is_available'] else 'Gönderimi durduruldu / silinmiş'
+    status = 'Silindi' if case['status'] == 'deleted' else ('Yayında' if case['is_available'] else 'Gönderimi durduruldu')
     action_names = {'auto_hidden': '5 şikâyetle otomatik durduruldu', 'hide': 'Yönetici durdurdu',
                     'restore': 'Yönetici yeniden açtı', 'delete': 'Yönetici kalıcı silme istedi'}
     last_action = action_names.get(case['last_action'], 'Henüz karar verilmedi')
@@ -86,34 +88,55 @@ async def update_report_card(bot, pool, message_id):
             f"🆔 İçerik: <code>{message_id}</code>\n"
             f"📂 Kategori: {category}\n👤 Yükleyen: <code>{case['uploader_id'] or 0}</code>\n"
             f"📊 Farklı kullanıcı: <b>{case['reports']}</b>\n"
-            f"🚨 İstismar: {case['pedo']} | Kategori: {case['cat']} | Spam: {case['spam']}\n"
+            f"📌 Şikâyet sebepleri: İstismar {case['pedo']} · Yanlış kategori {case['cat']} · Spam/kalitesiz {case['spam']}\n"
+            f"⚠️ Kullanıcı uyarısı: {case['warnings'] or 0}/3 · {'Banlı' if case['is_banned'] else 'Banlı değil'}\n"
             f"Durum: <b>{status}</b>\n"
             f"Son karar: <b>{last_action}</b>{actor}{action_time}")
     markup = InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text='⏸ Gönderimi durdur', callback_data=f'case_hide_{message_id}'),
          InlineKeyboardButton(text='▶️ Yeniden yayına al', callback_data=f'case_restore_{message_id}')],
-        [InlineKeyboardButton(text='👁 İçeriği göster', callback_data=f'case_preview_{message_id}'),
-         InlineKeyboardButton(text='🗑 Kalıcı sil', callback_data=f'case_delete_{message_id}')],
+        [InlineKeyboardButton(text='🗑 Kalıcı sil', callback_data=f'case_delete_{message_id}')],
+        [InlineKeyboardButton(text='↩️ Uyarıyı kaldır' if case['warning_applied'] else '⚠️ Kullanıcıyı uyar',
+                              callback_data=f"case_{'unwarn' if case['warning_applied'] else 'warn'}_{message_id}"),
+         InlineKeyboardButton(text='🔓 Ban kaldır' if case['is_banned'] else '🚫 Kullanıcıyı banla',
+                              callback_data=f"case_{'unban' if case['is_banned'] else 'ban'}_{message_id}")],
     ])
+    old_card_id = case['card_message_id']
     if case['card_message_id']:
         try:
-            await bot.edit_message_text(chat_id=config.LOG_CHANNEL_ID, message_id=case['card_message_id'],
-                                        text=text, reply_markup=markup, parse_mode='HTML')
+            try:
+                await bot.edit_message_caption(chat_id=config.LOG_CHANNEL_ID, message_id=case['card_message_id'],
+                                               caption=text, reply_markup=markup, parse_mode='HTML')
+            except TelegramBadRequest as exc:
+                error = str(exc).lower()
+                if 'there is no caption' not in error and 'message can not be edited' not in error:
+                    raise
+                # Older versions sent text cards; replace them with a media card below.
+                case = dict(case)
+                case['card_message_id'] = None
+            else:
+                return
         except TelegramBadRequest as exc:
             error = str(exc).lower()
             if 'message is not modified' in error:
                 return
             if 'message to edit not found' not in error:
                 raise
-            async with pool.acquire() as conn:
-                await conn.execute('UPDATE report_cases SET card_message_id = NULL WHERE message_id = $1 AND card_message_id = $2', message_id, case['card_message_id'])
-            sent = await bot.send_message(config.LOG_CHANNEL_ID, text, reply_markup=markup, parse_mode='HTML')
-            async with pool.acquire() as conn:
-                await conn.execute('UPDATE report_cases SET card_message_id = $2 WHERE message_id = $1', message_id, sent.message_id)
-    else:
-        sent = await bot.send_message(config.LOG_CHANNEL_ID, text, reply_markup=markup, parse_mode='HTML')
-        async with pool.acquire() as conn:
-            await conn.execute('UPDATE report_cases SET card_message_id = $2 WHERE message_id = $1', message_id, sent.message_id)
+    try:
+        sent = await bot.copy_message(chat_id=config.LOG_CHANNEL_ID, from_chat_id=config.CONTENT_GROUP_ID,
+                                      message_id=message_id, caption=text, reply_markup=markup,
+                                      parse_mode='HTML', protect_content=False)
+    except TelegramBadRequest:
+        # Keep moderation available if the original archive message is no longer accessible.
+        sent = await bot.send_message(config.LOG_CHANNEL_ID, text, reply_markup=markup,
+                                      parse_mode='HTML', protect_content=False)
+    async with pool.acquire() as conn:
+        await conn.execute('UPDATE report_cases SET card_message_id = $2 WHERE message_id = $1', message_id, sent.message_id)
+    if old_card_id and old_card_id != sent.message_id:
+        try:
+            await bot.delete_message(config.LOG_CHANNEL_ID, old_card_id)
+        except TelegramBadRequest:
+            logger.warning('Eski şikâyet kartı silinemedi: %s', old_card_id)
 
 
 async def update_takedown_card(bot, pool, request_id):

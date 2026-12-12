@@ -120,6 +120,10 @@ async def init_db(pool):
         await conn.execute('ALTER TABLE report_cases ADD COLUMN IF NOT EXISTS last_action TEXT')
         await conn.execute('ALTER TABLE report_cases ADD COLUMN IF NOT EXISTS decided_by BIGINT')
         await conn.execute('ALTER TABLE report_cases ADD COLUMN IF NOT EXISTS decided_at TIMESTAMPTZ')
+        await conn.execute('ALTER TABLE report_cases ADD COLUMN IF NOT EXISTS uploader_id BIGINT')
+        await conn.execute('ALTER TABLE report_cases ADD COLUMN IF NOT EXISTS warning_applied BOOLEAN NOT NULL DEFAULT FALSE')
+        await conn.execute('''UPDATE report_cases c SET uploader_id = m.uploader_id
+            FROM media_hashes m WHERE c.message_id = m.message_id AND c.uploader_id IS NULL''')
         await conn.execute('''
             CREATE TABLE IF NOT EXISTS takedown_requests (
                 id BIGSERIAL PRIMARY KEY,

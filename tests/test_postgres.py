@@ -326,9 +326,9 @@ class PostgresIntegration(unittest.IsolatedAsyncioTestCase):
             async with self.pool.acquire() as conn:
                 case = await conn.fetchrow('SELECT status,last_action,decided_by FROM report_cases WHERE message_id=44')
                 self.assertEqual((case['status'],case['last_action'],case['decided_by']), ('restored','restore',999))
-            bot = SimpleNamespace(send_message=AsyncMock(return_value=SimpleNamespace(message_id=55)))
+            bot = SimpleNamespace(copy_message=AsyncMock(return_value=SimpleNamespace(message_id=55)))
             await update_report_card(bot, self.pool, 44)
-            self.assertIn('Yönetici yeniden açtı', bot.send_message.await_args.args[1])
+            self.assertIn('Yönetici yeniden açtı', bot.copy_message.await_args.kwargs['caption'])
             preview = SimpleNamespace(data='case_preview_44', message=SimpleNamespace(chat=SimpleNamespace(id=777)), bot=SimpleNamespace(copy_message=AsyncMock()), answer=AsyncMock())
             await moderation.process_report_case(preview, self.pool)
             self.assertFalse(preview.bot.copy_message.await_args.kwargs['protect_content'])
@@ -473,7 +473,7 @@ class PostgresIntegration(unittest.IsolatedAsyncioTestCase):
             await conn.execute('INSERT INTO report_cases (message_id) VALUES (44)')
             await conn.execute("INSERT INTO media_reports (message_id,user_id,reason) VALUES (44,1,'spam')")
             await enqueue(conn, 'report:44', 'report_card', {'message_id':44})
-        bot = SimpleNamespace(send_message=AsyncMock(return_value=SimpleNamespace(message_id=500)))
+        bot = SimpleNamespace(copy_message=AsyncMock(return_value=SimpleNamespace(message_id=500)))
         worker = asyncio.create_task(run_worker(bot, self.pool))
         try:
             for _ in range(50):
@@ -482,12 +482,32 @@ class PostgresIntegration(unittest.IsolatedAsyncioTestCase):
                 if status == 'done': break
                 await asyncio.sleep(0.05)
             self.assertEqual(status, 'done')
-            bot.send_message.assert_awaited_once()
+            bot.copy_message.assert_awaited_once()
+            self.assertIn('Spam/kalitesiz 1', bot.copy_message.await_args.kwargs['caption'])
             async with self.pool.acquire() as conn:
                 self.assertEqual(await conn.fetchval('SELECT card_message_id FROM report_cases WHERE message_id=44'), 500)
         finally:
             worker.cancel()
             await asyncio.gather(worker, return_exceptions=True)
+
+    async def test_case_warning_and_ban_controls_are_idempotent(self):
+        await self.add_user(99)
+        async with self.pool.acquire() as conn:
+            await conn.execute("INSERT INTO report_cases (message_id,uploader_id) VALUES (44,99)")
+        call = SimpleNamespace(from_user=SimpleNamespace(id=123), answer=AsyncMock())
+        with patch('config.ADMIN_ID', 999):
+            await moderation.moderate_case_user(call, self.pool, 44, 'warn')
+            await moderation.moderate_case_user(call, self.pool, 44, 'warn')
+            async with self.pool.acquire() as conn:
+                self.assertEqual(await conn.fetchval('SELECT warnings FROM users WHERE user_id=99'), 1)
+            await moderation.moderate_case_user(call, self.pool, 44, 'ban')
+            await moderation.moderate_case_user(call, self.pool, 44, 'unwarn')
+            async with self.pool.acquire() as conn:
+                state = await conn.fetchrow('SELECT warnings,is_banned FROM users WHERE user_id=99')
+                self.assertEqual((state['warnings'], state['is_banned']), (0, True))
+            await moderation.moderate_case_user(call, self.pool, 44, 'unban')
+            async with self.pool.acquire() as conn:
+                self.assertFalse(await conn.fetchval('SELECT is_banned FROM users WHERE user_id=99'))
 
     async def test_fsm_state_survives_storage_reconstruction(self):
         key = StorageKey(bot_id=1, chat_id=2, user_id=3)
