@@ -1,4 +1,5 @@
-from aiogram import Router, F
+from aiogram import Router, F, BaseMiddleware
+from background_jobs import enqueue
 from aiogram.types import CallbackQuery
 from asyncpg import Pool
 import config
@@ -18,12 +19,29 @@ logger = logging.getLogger(__name__)
 
 router = Router()
 
+class ModeratorGuard(BaseMiddleware):
+    async def __call__(self, handler, event, data):
+        action = event.data or ""
+        if action.startswith("case_") and (not event.message or event.message.chat.id != config.LOG_CHANNEL_ID):
+            return await event.answer("Bu işlem yalnızca yönetici kanalında kullanılabilir.", show_alert=True)
+        if action == "admin_delete_media" and (not event.message or event.message.chat.id != config.CONTENT_GROUP_ID):
+            return await event.answer("Bu işlem yalnızca içerik arşivinde kullanılabilir.", show_alert=True)
+        protected = ("admrep_", "admcat_", "admin_delete_media", "app_", "rej_", "appg_", "rejg_", "case_")
+        if action.startswith(protected) and event.from_user.id != config.ADMIN_ID:
+            async with data["db"].acquire() as conn:
+                is_mod = await conn.fetchval("SELECT is_mod FROM users WHERE user_id = $1", event.from_user.id)
+            if not is_mod:
+                return await event.answer("Bu işlem yalnızca yöneticiler içindir.", show_alert=True)
+        return await handler(event, data)
+
+router.callback_query.outer_middleware(ModeratorGuard())
+
 # --- ŞİKAYET ET (REPORT) AŞAMA 1 ---
 @router.callback_query(F.data.startswith("report_"))
 async def start_report(call: CallbackQuery):
     reported_msg_id = int(call.data.split("_")[1])
     await call.message.edit_caption(
-        caption="⚠️ <b>Şikayet Sistemi Kuralları:</b>\n<i>Haklı şikayette harcadığınız jeton iade edilir.\nAncak asılsız şikayetlerde ceza olarak <b>1 jetonunuz kesilir</b> ve sistem uyarısı alırsınız!</i>\n\nLütfen bir sebep seçin:",
+        caption="⚠️ <b>İçerik Şikâyeti</b>\n\nLütfen bir sebep seçin. Aynı içerik için tek bir aktif şikâyet sayılır.",
         reply_markup=get_report_reasons_menu(reported_msg_id),
         parse_mode="HTML"
     )
@@ -36,60 +54,77 @@ async def cancel_report(call: CallbackQuery):
 # --- ŞİKAYET ET AŞAMA 2 (SEBEP SEÇİMİ) ---
 @router.callback_query(F.data.startswith("rep_"))
 async def handle_report_reason(call: CallbackQuery, db: Pool):
-    data_parts = call.data.split("_")
-    reason_code = data_parts[1]
-    reported_msg_id = int(data_parts[2])
-    
-    if reason_code not in ["pedo", "cat", "spam"]:
-        return
-        
-    reason_texts = {
-        "pedo": "🚨 Pedofili İçeriği",
-        "cat": "❓ Kategori Alakasız",
-        "spam": "🗑️ Saçma İçerik"
-    }
-    reason_text = reason_texts.get(reason_code)
-    reporter_id = call.from_user.id
-    
+    parts = call.data.split("_")
+    if len(parts) != 3 or parts[1] not in ("pedo", "cat", "spam") or not parts[2].isdigit():
+        return await call.answer("Geçersiz şikâyet.", show_alert=True)
+    reason, message_id, user_id = parts[1], int(parts[2]), call.from_user.id
     async with db.acquire() as conn:
-        media = await conn.fetchrow('SELECT uploader_id, category FROM media_hashes WHERE message_id = $1', reported_msg_id)
-        
-    if not media:
-        await call.answer("Bu içerik zaten arşivden silinmiş!", show_alert=True)
-        try:
-            await call.message.delete()
-        except Exception:
-            pass
-        return
-        
-    uploader_id = media['uploader_id']
-    category = media['category']
-    
-    try:
-        await call.bot.copy_message(
-            chat_id=config.LOG_CHANNEL_ID,
-            from_chat_id=config.CONTENT_GROUP_ID,
-            message_id=reported_msg_id,
-            caption=(
-                f"🚨 <b>YENİ ŞİKAYET</b> 🚨\n\n"
-                f"📂 <b>Kategori:</b> {category}\n"
-                f"⚠️ <b>Sebep:</b> <b>{reason_text}</b>\n"
-                f"👤 <b>Yükleyen:</b> <code>{uploader_id}</code>\n"
-                f"🕵️‍♂️ <b>Şikayet Eden:</b> <code>{reporter_id}</code>\n\n"
-                f"Lütfen aşağıdaki butonlardan aksiyon alın:"
-            ),
-            parse_mode="HTML",
-            reply_markup=get_admin_report_menu(reported_msg_id, reason_code),
-            protect_content=False
-        )
-    except Exception as e:
-        logger.error(f"Log kanalına gönderilemedi: {e}")
-    
-    await call.answer("Şikayetiniz alındı! İçerik ekranınızdan siliniyor...", show_alert=True)
+        async with conn.transaction():
+            media = await conn.fetchrow('SELECT message_id, is_available, uploader_id FROM media_hashes WHERE message_id = $1 FOR UPDATE', message_id)
+            if not media:
+                return await call.answer("İçerik artık arşivde bulunmuyor.", show_alert=True)
+            seen = await conn.fetchval('SELECT 1 FROM user_seen_media WHERE user_id = $1 AND message_id = $2', user_id, message_id)
+            if not seen:
+                return await call.answer("Yalnızca size gönderilen içeriği şikâyet edebilirsiniz.", show_alert=True)
+            await conn.execute("INSERT INTO report_cases (message_id) VALUES ($1) ON CONFLICT DO NOTHING", message_id)
+            inserted = await conn.fetchval('''
+                INSERT INTO media_reports (message_id, user_id, reason, active)
+                VALUES ($1, $2, $3, TRUE)
+                ON CONFLICT (message_id, user_id) DO UPDATE SET reason = EXCLUDED.reason,
+                    active = TRUE, created_at = NOW() WHERE NOT media_reports.active
+                RETURNING user_id
+            ''', message_id, user_id, reason)
+            if not inserted:
+                return await call.answer("Bu içerik için şikâyetiniz zaten kayıtlı.", show_alert=True)
+            count = await conn.fetchval('SELECT COUNT(*) FROM media_reports WHERE message_id = $1 AND active', message_id)
+            if count >= 5:
+                if media['is_available'] and media['uploader_id']:
+                    await enqueue(conn, f'report-notify:{message_id}', 'user_notice', {
+                        'user_id': media['uploader_id'],
+                        'text': 'Yüklediğiniz bir içeriğin gönderimi, 5 farklı şikâyet sonrasında geçici olarak durduruldu. Yönetici inceleyebilir.'
+                    })
+                await conn.execute('UPDATE media_hashes SET is_available = FALSE WHERE message_id = $1', message_id)
+                await conn.execute("UPDATE report_cases SET status = 'hidden', last_action = 'auto_hidden', decided_by = NULL, decided_at = NOW(), updated_at = NOW() WHERE message_id = $1", message_id)
+            await enqueue(conn, f'report:{message_id}', 'report_card', {'message_id': message_id})
+    await call.answer("Şikâyetiniz kaydedildi. Teşekkürler.", show_alert=True)
     try:
         await call.message.delete()
     except Exception:
-        await call.message.edit_caption(caption="✅ Şikayetiniz incelemeye alındı.", reply_markup=None)
+        logger.warning("Şikâyet eden kullanıcının medya mesajı silinemedi", exc_info=True)
+
+
+@router.callback_query(F.data.startswith("case_"))
+async def process_report_case(call: CallbackQuery, db: Pool):
+    parts = call.data.split("_")
+    if len(parts) != 3 or parts[1] not in ("hide", "restore", "delete", "preview") or not parts[2].isdigit():
+        return await call.answer("Geçersiz işlem.", show_alert=True)
+    action, message_id = parts[1], int(parts[2])
+    if action == 'preview':
+        try:
+            await call.bot.copy_message(chat_id=call.message.chat.id, from_chat_id=config.CONTENT_GROUP_ID, message_id=message_id, protect_content=False)
+        except Exception:
+            return await call.answer("Arşivdeki içerik gösterilemedi.", show_alert=True)
+        return await call.answer()
+    async with db.acquire() as conn:
+        async with conn.transaction():
+            media = await conn.fetchrow('SELECT file_hash FROM media_hashes WHERE message_id = $1 FOR UPDATE', message_id)
+            if not media:
+                return await call.answer("İçerik arşivde bulunmuyor.", show_alert=True)
+            if action == 'delete':
+                await conn.execute("INSERT INTO blocked_media_hashes (file_hash, reason) VALUES ($1, 'moderator') ON CONFLICT DO NOTHING", media['file_hash'])
+                await conn.execute("WITH removed AS (DELETE FROM media_hashes WHERE message_id = $1 RETURNING file_hash) INSERT INTO blocked_media_hashes (file_hash, reason) SELECT file_hash, 'removed' FROM removed ON CONFLICT DO NOTHING", message_id)
+                await enqueue(conn, f'delete:{message_id}', 'delete_archive', {'message_id': message_id})
+                status = 'deleted'
+            elif action == 'restore':
+                await conn.execute('UPDATE media_reports SET active = FALSE WHERE message_id = $1', message_id)
+                await conn.execute('UPDATE media_hashes SET is_available = TRUE WHERE message_id = $1', message_id)
+                status = 'restored'
+            else:
+                await conn.execute('UPDATE media_hashes SET is_available = FALSE WHERE message_id = $1', message_id)
+                status = 'hidden'
+            await conn.execute('UPDATE report_cases SET status = $2, last_action = $3, decided_by = $4, decided_at = NOW(), updated_at = NOW() WHERE message_id = $1', message_id, status, action, call.from_user.id)
+            await enqueue(conn, f'report:{message_id}', 'report_card', {'message_id': message_id})
+    await call.answer("İşlem kaydedildi.", show_alert=True)
 
 # --- MODERATÖR AKSİYONLARI ---
 @router.callback_query(F.data.startswith("admrep_"))
@@ -123,9 +158,8 @@ async def mod_process_report(call: CallbackQuery, db: Pool):
         if action == "del":
             await conn.execute(f'UPDATE users SET {token_col} = {token_col} + $2 WHERE user_id = $1', reporter_id, cost)
             await conn.execute(f'UPDATE users SET {token_col} = GREATEST(0, COALESCE({token_col}, 0) - 1) WHERE user_id = $1', uploader_id)
-            await conn.execute('DELETE FROM media_hashes WHERE message_id = $1', message_id)
-            try: await call.bot.delete_message(chat_id=config.CONTENT_GROUP_ID, message_id=message_id)
-            except Exception: pass
+            await conn.execute("WITH removed AS (DELETE FROM media_hashes WHERE message_id = $1 RETURNING file_hash) INSERT INTO blocked_media_hashes (file_hash, reason) SELECT file_hash, 'removed' FROM removed ON CONFLICT DO NOTHING", message_id)
+            await enqueue(conn, f'delete:{message_id}', 'delete_archive', {'message_id': message_id})
             
             try: await call.bot.send_message(reporter_id, "✅ <b>Şikayetiniz Sonuçlandı:</b>\nŞikayet ettiğiniz içerik kurallara aykırı (çöp/spam) bulunduğu için silindi ve harcadığınız jeton iade edildi.", parse_mode="HTML")
             except Exception: pass
@@ -137,9 +171,8 @@ async def mod_process_report(call: CallbackQuery, db: Pool):
             if action == "ok":
                 await conn.execute('UPDATE users SET is_banned = TRUE WHERE user_id = $1', uploader_id)
                 await conn.execute(f'UPDATE users SET {token_col} = {token_col} + $2 WHERE user_id = $1', reporter_id, cost)
-                await conn.execute('DELETE FROM media_hashes WHERE message_id = $1', message_id)
-                try: await call.bot.delete_message(chat_id=config.CONTENT_GROUP_ID, message_id=message_id)
-                except Exception: pass
+                await conn.execute("WITH removed AS (DELETE FROM media_hashes WHERE message_id = $1 RETURNING file_hash) INSERT INTO blocked_media_hashes (file_hash, reason) SELECT file_hash, 'removed' FROM removed ON CONFLICT DO NOTHING", message_id)
+                await enqueue(conn, f'delete:{message_id}', 'delete_archive', {'message_id': message_id})
                 try: await call.bot.send_message(uploader_id, "🚨 <b>HESABINIZ YASAKLANDI!</b>\nÇocuk istismarı/Pedofili içeriği paylaştığınız için sistemden kalıcı olarak uzaklaştırıldınız.", parse_mode="HTML")
                 except Exception: pass
                 try: await call.bot.send_message(reporter_id, "✅ <b>Şikayetiniz Sonuçlandı:</b>\nYaptığınız 'Pedofili' şikayeti haklı bulundu. Kullanıcı kalıcı olarak banlandı ve jetonunuz iade edildi.", parse_mode="HTML")
@@ -164,9 +197,8 @@ async def mod_process_report(call: CallbackQuery, db: Pool):
             if action == "ok":
                 await conn.execute('UPDATE users SET warnings = warnings + 1 WHERE user_id = $1', uploader_id)
                 await conn.execute(f'UPDATE users SET {token_col} = {token_col} + $2 WHERE user_id = $1', reporter_id, cost)
-                await conn.execute('DELETE FROM media_hashes WHERE message_id = $1', message_id)
-                try: await call.bot.delete_message(chat_id=config.CONTENT_GROUP_ID, message_id=message_id)
-                except Exception: pass
+                await conn.execute("WITH removed AS (DELETE FROM media_hashes WHERE message_id = $1 RETURNING file_hash) INSERT INTO blocked_media_hashes (file_hash, reason) SELECT file_hash, 'removed' FROM removed ON CONFLICT DO NOTHING", message_id)
+                await enqueue(conn, f'delete:{message_id}', 'delete_archive', {'message_id': message_id})
                 try: await call.bot.send_message(uploader_id, "⚠️ <b>UYARI!</b>\nYüklediğiniz bir içerik 'Saçma/Kalitesiz' bulunduğu için silindi ve sicilinize 1 uyarı işlendi.", parse_mode="HTML")
                 except Exception: pass
                 try: await call.bot.send_message(reporter_id, "✅ <b>Şikayetiniz Sonuçlandı:</b>\nYaptığınız 'Saçma İçerik' şikayeti haklı bulundu. İçerik silindi, yükleyene uyarı verildi ve jetonunuz iade edildi.", parse_mode="HTML")
@@ -237,23 +269,22 @@ async def admin_delete_media(call: CallbackQuery, db: Pool):
     message_id = call.message.message_id
     
     async with db.acquire() as conn:
-        media = await conn.fetchrow('SELECT uploader_id, media_type, main_category FROM media_hashes WHERE message_id = $1', message_id)
-        if media:
-            uploader_id = media['uploader_id']
-            media_type = media['media_type'] or "photo"
-            main_cat = media['main_category'] or "nsfw"
+        async with conn.transaction():
+            media = await conn.fetchrow('SELECT uploader_id, media_type, main_category FROM media_hashes WHERE message_id = $1 FOR UPDATE', message_id)
+            if not media:
+                return await call.answer("İçerik zaten silinmiş.", show_alert=True)
+            if media:
+                uploader_id = media['uploader_id']
+                media_type = media['media_type'] or "photo"
+                main_cat = media['main_category'] or "nsfw"
             
-            token_col = f"{main_cat}_{media_type}_tokens"
-            await conn.execute(f'UPDATE users SET {token_col} = GREATEST(0, COALESCE({token_col}, 0) - 1) WHERE user_id = $1', uploader_id)
+                token_col = f"{main_cat}_{media_type}_tokens"
+                await conn.execute(f'UPDATE users SET {token_col} = GREATEST(0, COALESCE({token_col}, 0) - 1) WHERE user_id = $1', uploader_id)
             
-        await conn.execute('DELETE FROM media_hashes WHERE message_id = $1', message_id)
-        
-    try:
-        await call.message.delete()
-    except Exception:
-        pass 
-    
-    await call.answer("✅ Medya silindi ve yükleyenden 1 jeton kesildi!", show_alert=True)
+            await conn.execute("WITH removed AS (DELETE FROM media_hashes WHERE message_id = $1 RETURNING file_hash) INSERT INTO blocked_media_hashes (file_hash, reason) SELECT file_hash, 'removed' FROM removed ON CONFLICT DO NOTHING", message_id)
+            await enqueue(conn, f'delete:{message_id}', 'delete_archive', {'message_id': message_id})
+
+    await call.answer("✅ İçerik gönderimden kaldırıldı; arşivden silme sıraya alındı.", show_alert=True)
 
 # --- ADMİN ONAY İŞLEMLERİ (ÖN ONAY SİSTEMİ) ---
 @router.callback_query(F.data.startswith("app_"))

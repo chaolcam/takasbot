@@ -4,10 +4,7 @@ import logging
 logger = logging.getLogger(__name__)
 
 async def init_connection(conn):
-    try:
-        await conn.execute("SET TIME ZONE 'Europe/Istanbul';")
-    except Exception:
-        pass
+    await conn.execute("SET TIME ZONE 'Europe/Istanbul';")
 
 async def create_pool(db_url: str):
     logger.info("Veritabanı bağlantı havuzu oluşturuluyor...")
@@ -54,6 +51,117 @@ async def init_db(pool):
             )
         ''')
         
+        # A charge ID is recorded in the same transaction as its entitlement.
+        await conn.execute('''
+            CREATE TABLE IF NOT EXISTS processed_payments (
+                charge_id TEXT PRIMARY KEY,
+                user_id BIGINT NOT NULL,
+                payload TEXT NOT NULL,
+                amount INTEGER NOT NULL,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            )
+        ''')
+
+        await conn.execute('''
+            CREATE TABLE IF NOT EXISTS payment_reconciliation (
+                singleton BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK (singleton),
+                activated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                checked_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            )
+        ''')
+        await conn.execute('INSERT INTO payment_reconciliation (singleton) VALUES (TRUE) ON CONFLICT DO NOTHING')
+
+        await conn.execute('ALTER TABLE media_hashes ADD COLUMN IF NOT EXISTS is_available BOOLEAN NOT NULL DEFAULT TRUE')
+        await conn.execute('''
+            CREATE TABLE IF NOT EXISTS report_cases (
+                message_id BIGINT PRIMARY KEY,
+                status TEXT NOT NULL DEFAULT 'open',
+                card_message_id BIGINT,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            )
+        ''')
+        await conn.execute('''
+            CREATE TABLE IF NOT EXISTS media_reports (
+                message_id BIGINT NOT NULL,
+                user_id BIGINT NOT NULL,
+                reason TEXT NOT NULL,
+                active BOOLEAN NOT NULL DEFAULT TRUE,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                PRIMARY KEY (message_id, user_id)
+            )
+        ''')
+        await conn.execute('''
+            CREATE TABLE IF NOT EXISTS blocked_media_hashes (
+                file_hash TEXT PRIMARY KEY,
+                reason TEXT NOT NULL,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            )
+        ''')
+        await conn.execute('''
+            CREATE TABLE IF NOT EXISTS background_jobs (
+                id BIGSERIAL PRIMARY KEY,
+                job_key TEXT UNIQUE NOT NULL,
+                kind TEXT NOT NULL,
+                priority SMALLINT NOT NULL DEFAULT 4,
+                payload JSONB NOT NULL,
+                status TEXT NOT NULL DEFAULT 'pending',
+                generation INTEGER NOT NULL DEFAULT 1,
+                attempts INTEGER NOT NULL DEFAULT 0,
+                run_after TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                lease_until TIMESTAMPTZ,
+                lease_token TEXT,
+                last_error TEXT,
+                result JSONB,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                finished_at TIMESTAMPTZ
+            )
+        ''')
+        await conn.execute('ALTER TABLE report_cases ADD COLUMN IF NOT EXISTS last_action TEXT')
+        await conn.execute('ALTER TABLE report_cases ADD COLUMN IF NOT EXISTS decided_by BIGINT')
+        await conn.execute('ALTER TABLE report_cases ADD COLUMN IF NOT EXISTS decided_at TIMESTAMPTZ')
+        await conn.execute('''
+            CREATE TABLE IF NOT EXISTS takedown_requests (
+                id BIGSERIAL PRIMARY KEY,
+                user_id BIGINT NOT NULL,
+                details TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'open',
+                card_message_id BIGINT,
+                decided_by BIGINT,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            )
+        ''')
+        await conn.execute('''
+            CREATE TABLE IF NOT EXISTS closed_upload_sessions (
+                session_id TEXT PRIMARY KEY,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            )
+        ''')
+        await conn.execute('ALTER TABLE media_reports ADD COLUMN IF NOT EXISTS active BOOLEAN NOT NULL DEFAULT TRUE')
+        await conn.execute('ALTER TABLE background_jobs ADD COLUMN IF NOT EXISTS lease_token TEXT')
+        await conn.execute('ALTER TABLE background_jobs ADD COLUMN IF NOT EXISTS result JSONB')
+        await conn.execute('ALTER TABLE background_jobs ADD COLUMN IF NOT EXISTS priority SMALLINT NOT NULL DEFAULT 4')
+        await conn.execute('''
+            CREATE TABLE IF NOT EXISTS upload_receipts (
+                job_key TEXT PRIMARY KEY,
+                result JSONB NOT NULL,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            )
+        ''')
+        await conn.execute('''
+            CREATE TABLE IF NOT EXISTS fsm_storage (
+                storage_key TEXT PRIMARY KEY,
+                state TEXT,
+                data JSONB NOT NULL DEFAULT '{}'::jsonb,
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            )
+        ''')
+        await conn.execute('CREATE INDEX IF NOT EXISTS idx_background_jobs_ready_priority ON background_jobs (status, priority, run_after, id)')
+        await conn.execute("CREATE INDEX IF NOT EXISTS idx_background_jobs_expired_lease ON background_jobs (lease_until) WHERE status = 'running'")
+        await conn.execute("CREATE INDEX IF NOT EXISTS idx_upload_jobs_session ON background_jobs ((payload->>'session'), (payload->>'user_id')) WHERE kind = 'upload'")
+        await conn.execute("CREATE INDEX IF NOT EXISTS idx_upload_jobs_user_status ON background_jobs ((payload->>'user_id'), status) WHERE kind = 'upload'")
+
         # İşlem Geçmişi Tablosu
         await conn.execute('''
             CREATE TABLE IF NOT EXISTS transaction_logs (
@@ -93,11 +201,10 @@ async def init_db(pool):
             'ALTER TABLE users ADD COLUMN nsfw_photo_tokens INTEGER DEFAULT 0;',
             'ALTER TABLE users ADD COLUMN nsfw_video_tokens INTEGER DEFAULT 0;',
             'ALTER TABLE media_hashes ADD COLUMN main_category TEXT;',
-            'ALTER TABLE pending_media ADD COLUMN main_category TEXT;'
         ]:
             try:
                 await conn.execute(col_query)
-            except Exception:
+            except asyncpg.exceptions.DuplicateColumnError:
                 pass
                 
         try:
@@ -134,8 +241,54 @@ async def init_db(pool):
         ]:
             try:
                 await conn.execute(col_query)
-            except Exception:
+            except asyncpg.exceptions.DuplicateColumnError:
                 pass
+
+        await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS points_balance BIGINT NOT NULL DEFAULT 0')
+        await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS points_credited_steps BIGINT NOT NULL DEFAULT 0')
+        await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS upload_limit_override INTEGER')
+        await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS vip_daily_bonus INTEGER NOT NULL DEFAULT 0')
+        await conn.execute('''
+            CREATE TABLE IF NOT EXISTS app_settings (
+                key TEXT PRIMARY KEY, value BIGINT NOT NULL, updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            )
+        ''')
+        await conn.execute('''
+            CREATE TABLE IF NOT EXISTS app_migrations (
+                migration_key TEXT PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            )
+        ''')
+        await conn.execute('''
+            CREATE TABLE IF NOT EXISTS points_orders (
+                id TEXT PRIMARY KEY, user_id BIGINT NOT NULL, product TEXT NOT NULL,
+                cost BIGINT NOT NULL, status TEXT NOT NULL DEFAULT 'pending',
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), completed_at TIMESTAMPTZ
+            )
+        ''')
+        await conn.execute('''
+            CREATE TABLE IF NOT EXISTS admin_audit (
+                id BIGSERIAL PRIMARY KEY, admin_id BIGINT NOT NULL, action TEXT NOT NULL,
+                target TEXT, details TEXT, created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+            )
+        ''')
+        from economy import DEFAULT_SETTINGS
+        await conn.executemany('INSERT INTO app_settings (key, value) VALUES ($1, $2) ON CONFLICT DO NOTHING', list(DEFAULT_SETTINGS.items()))
+        # Upgrade the original 700-point default once without overwriting custom prices.
+        await conn.execute('''
+            WITH applied AS (
+                INSERT INTO app_migrations (migration_key) VALUES ('vip30_points_default_1500')
+                ON CONFLICT DO NOTHING RETURNING 1
+            )
+            UPDATE app_settings SET value=1500, updated_at=NOW()
+            WHERE key='points_vip_30' AND value=700 AND EXISTS (SELECT 1 FROM applied)
+        ''')
+        # Credit the recorded historical spend once; future restarts only credit any delta.
+        await conn.execute('''
+            UPDATE users SET points_balance = points_balance +
+                ((GREATEST(COALESCE(total_stars_spent, 0), 0)::bigint / 100) - points_credited_steps) * 50,
+                points_credited_steps = GREATEST(COALESCE(total_stars_spent, 0), 0)::bigint / 100
+            WHERE (GREATEST(COALESCE(total_stars_spent, 0), 0)::bigint / 100) > points_credited_steps
+        ''')
 
         # Geçmiş referanslara geriye dönük Jackpot haklarını tanımla (Her 3 ref = 1 hak)
         try:
@@ -167,7 +320,7 @@ async def init_db(pool):
         ]:
             try:
                 await conn.execute(col_q)
-            except Exception:
+            except asyncpg.exceptions.DuplicateColumnError:
                 pass
 
         # Kullanıcı VIP Kategori Bazlı Çekim Hakları Tablosu (Her kategori günde 3 foto, 3 video)
@@ -215,6 +368,8 @@ async def init_db(pool):
             )
         ''')
             
+        await conn.execute('ALTER TABLE pending_media ADD COLUMN IF NOT EXISTS main_category TEXT;')
+
         # Görülen İçerikler tablosu
         await conn.execute('''
             CREATE TABLE IF NOT EXISTS user_seen_media (
@@ -286,6 +441,11 @@ async def init_db(pool):
         
         # Performans İndeksleri (15k+ medya optimizasyonu)
         for idx_query in [
+            'CREATE INDEX IF NOT EXISTS idx_takedown_user_id ON takedown_requests (user_id, id DESC);',
+            'CREATE INDEX IF NOT EXISTS idx_media_reports_created ON media_reports (created_at);',
+            'CREATE INDEX IF NOT EXISTS idx_upload_receipts_created ON upload_receipts (created_at);',
+            'CREATE INDEX IF NOT EXISTS idx_processed_payments_created ON processed_payments (created_at);',
+            'CREATE INDEX IF NOT EXISTS idx_user_seen_media_time ON user_seen_media (seen_at);',
             'CREATE INDEX IF NOT EXISTS idx_media_hashes_cat_type ON media_hashes(category, media_type, main_category);',
             'CREATE INDEX IF NOT EXISTS idx_media_hashes_uploader ON media_hashes(uploader_id);',
             'CREATE INDEX IF NOT EXISTS idx_media_hashes_msg_id ON media_hashes(message_id);',
@@ -297,6 +457,7 @@ async def init_db(pool):
             try:
                 await conn.execute(idx_query)
             except Exception:
-                pass
+                logger.exception("Veritabanı indeksi oluşturulamadı: %s", idx_query)
+                raise
 
         logger.info("Veritabanı hazır!")

@@ -1,0 +1,201 @@
+import asyncio
+import json
+import logging
+import uuid
+
+from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+
+import config
+from delivery_limits import delivery_slot
+from upload_progress import schedule_progress
+
+logger = logging.getLogger(__name__)
+
+
+async def enqueue(conn, key, kind, payload):
+    """Save work in the caller's transaction; an in-flight change gets another pass."""
+    await conn.execute('''
+        INSERT INTO background_jobs (job_key, kind, payload, priority)
+        VALUES ($1, $2, $3::jsonb, CASE $2 WHEN 'report_card' THEN 0 WHEN 'takedown_card' THEN 0 WHEN 'delete_archive' THEN 1 WHEN 'user_notice' THEN 2 WHEN 'upload' THEN 3 ELSE 4 END)
+        ON CONFLICT (job_key) DO UPDATE SET payload = EXCLUDED.payload,
+            generation = background_jobs.generation + 1,
+            status = CASE WHEN background_jobs.status = 'running' THEN 'running' ELSE 'pending' END,
+            run_after = NOW(), attempts = 0, finished_at = NULL
+    ''', key, kind, json.dumps(payload))
+
+
+async def claim_job(pool):
+    async with pool.acquire() as conn:
+        await conn.execute("UPDATE background_jobs SET status = 'pending', lease_until = NULL, lease_token = NULL WHERE status = 'running' AND lease_until < NOW()")
+        return await conn.fetchrow('''
+            UPDATE background_jobs SET status = 'running', lease_until = NOW() + INTERVAL '2 minutes', lease_token = $1,
+                attempts = attempts + 1
+            WHERE id = (
+                SELECT id FROM background_jobs
+                WHERE status = 'pending' AND run_after <= NOW()
+                ORDER BY priority, run_after, id FOR UPDATE SKIP LOCKED LIMIT 1
+            ) RETURNING *
+        ''', uuid.uuid4().hex)
+
+
+async def complete_job(pool, job, result=None):
+    async with pool.acquire() as conn:
+        await conn.execute('''
+            UPDATE background_jobs SET
+                status = CASE WHEN generation = $2 THEN 'done' ELSE 'pending' END,
+                finished_at = CASE WHEN generation = $2 THEN NOW() ELSE NULL END,
+                lease_until = NULL, run_after = NOW(), last_error = NULL, result = $4::jsonb
+            WHERE id = $1 AND status = 'running' AND lease_token = $3
+        ''', job['id'], job['generation'], job['lease_token'], json.dumps(result) if result is not None else None)
+
+
+async def fail_job(pool, job, error, delay=30, permanent=False):
+    async with pool.acquire() as conn:
+        await conn.execute('''
+            UPDATE background_jobs SET status = CASE WHEN generation <> $2 THEN 'pending'
+                WHEN $5 THEN 'failed' ELSE 'pending' END,
+                run_after = NOW() + ($3 * INTERVAL '1 second'), lease_until = NULL,
+                last_error = $4 WHERE id = $1 AND status = 'running' AND lease_token = $6
+        ''', job['id'], job['generation'], delay, str(error)[:1000], permanent, job['lease_token'])
+
+
+async def update_report_card(bot, pool, message_id):
+    async with pool.acquire() as conn:
+        case = await conn.fetchrow('''
+            SELECT c.message_id, c.card_message_id, c.status, c.last_action, c.decided_by, c.decided_at, m.category, m.uploader_id,
+                   m.is_available, COUNT(r.user_id) FILTER (WHERE r.active) AS reports,
+                   COUNT(r.user_id) FILTER (WHERE r.active AND r.reason = 'pedo') AS pedo,
+                   COUNT(r.user_id) FILTER (WHERE r.active AND r.reason = 'cat') AS cat,
+                   COUNT(r.user_id) FILTER (WHERE r.active AND r.reason = 'spam') AS spam
+            FROM report_cases c LEFT JOIN media_hashes m ON m.message_id = c.message_id
+            LEFT JOIN media_reports r ON r.message_id = c.message_id
+            WHERE c.message_id = $1 GROUP BY c.message_id, m.category, m.uploader_id, m.is_available
+        ''', message_id)
+    if not case:
+        return
+    import html
+    category = html.escape(case['category'] or '-')
+    status = 'Yayında' if case['is_available'] else 'Gönderimi durduruldu / silinmiş'
+    action_names = {'auto_hidden': '5 şikâyetle otomatik durduruldu', 'hide': 'Yönetici durdurdu',
+                    'restore': 'Yönetici yeniden açtı', 'delete': 'Yönetici kalıcı silme istedi'}
+    last_action = action_names.get(case['last_action'], 'Henüz karar verilmedi')
+    actor = f" · Yetkili: <code>{case['decided_by']}</code>" if case['decided_by'] else ''
+    action_time = f" · {case['decided_at'].strftime('%d.%m.%Y %H:%M')}" if case['decided_at'] else ''
+    text = (f"🚨 <b>İçerik şikâyetleri</b>\n\n"
+            f"🆔 İçerik: <code>{message_id}</code>\n"
+            f"📂 Kategori: {category}\n👤 Yükleyen: <code>{case['uploader_id'] or 0}</code>\n"
+            f"📊 Farklı kullanıcı: <b>{case['reports']}</b>\n"
+            f"🚨 İstismar: {case['pedo']} | Kategori: {case['cat']} | Spam: {case['spam']}\n"
+            f"Durum: <b>{status}</b>\n"
+            f"Son karar: <b>{last_action}</b>{actor}{action_time}")
+    markup = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text='⏸ Gönderimi durdur', callback_data=f'case_hide_{message_id}'),
+         InlineKeyboardButton(text='▶️ Yeniden yayına al', callback_data=f'case_restore_{message_id}')],
+        [InlineKeyboardButton(text='👁 İçeriği göster', callback_data=f'case_preview_{message_id}'),
+         InlineKeyboardButton(text='🗑 Kalıcı sil', callback_data=f'case_delete_{message_id}')],
+    ])
+    if case['card_message_id']:
+        try:
+            await bot.edit_message_text(chat_id=config.LOG_CHANNEL_ID, message_id=case['card_message_id'],
+                                        text=text, reply_markup=markup, parse_mode='HTML')
+        except TelegramBadRequest as exc:
+            error = str(exc).lower()
+            if 'message is not modified' in error:
+                return
+            if 'message to edit not found' not in error:
+                raise
+            async with pool.acquire() as conn:
+                await conn.execute('UPDATE report_cases SET card_message_id = NULL WHERE message_id = $1 AND card_message_id = $2', message_id, case['card_message_id'])
+            sent = await bot.send_message(config.LOG_CHANNEL_ID, text, reply_markup=markup, parse_mode='HTML')
+            async with pool.acquire() as conn:
+                await conn.execute('UPDATE report_cases SET card_message_id = $2 WHERE message_id = $1', message_id, sent.message_id)
+    else:
+        sent = await bot.send_message(config.LOG_CHANNEL_ID, text, reply_markup=markup, parse_mode='HTML')
+        async with pool.acquire() as conn:
+            await conn.execute('UPDATE report_cases SET card_message_id = $2 WHERE message_id = $1', message_id, sent.message_id)
+
+
+async def update_takedown_card(bot, pool, request_id):
+    from html import escape
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow('SELECT * FROM takedown_requests WHERE id = $1', request_id)
+    if not row:
+        return
+    labels = {'open': 'Bekliyor', 'review': 'İnceleniyor', 'done': 'Sonuçlandırıldı', 'closed': 'Kapatıldı'}
+    actor = f"\nYetkili: <code>{row['decided_by']}</code>" if row['decided_by'] else ''
+    text = (f"🗑 <b>İçerik Kaldırma Talebi #{request_id}</b>\n"
+            f"👤 Kullanıcı: <code>{row['user_id']}</code>\n"
+            f"📌 Durum: <b>{labels.get(row['status'], 'Bekliyor')}</b>{actor}\n\n"
+            f"{escape(row['details'])}")
+    markup = InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text='🔎 İnceleniyor', callback_data=f'takedown_review_{request_id}')],
+        [InlineKeyboardButton(text='✅ Sonuçlandır', callback_data=f'takedown_done_{request_id}'),
+         InlineKeyboardButton(text='❌ Kapat', callback_data=f'takedown_closed_{request_id}')],
+    ])
+    if row['card_message_id']:
+        try:
+            await bot.edit_message_text(text=text, chat_id=config.LOG_CHANNEL_ID,
+                message_id=row['card_message_id'], reply_markup=markup, parse_mode='HTML')
+            return
+        except TelegramBadRequest as exc:
+            error = str(exc).lower()
+            if 'message is not modified' in error:
+                return
+            if 'message to edit not found' not in error:
+                raise
+            async with pool.acquire() as conn:
+                await conn.execute('UPDATE takedown_requests SET card_message_id = NULL WHERE id = $1 AND card_message_id = $2', request_id, row['card_message_id'])
+    sent = await bot.send_message(config.LOG_CHANNEL_ID, text, reply_markup=markup,
+                                  parse_mode='HTML', protect_content=False)
+    async with pool.acquire() as conn:
+        await conn.execute('UPDATE takedown_requests SET card_message_id = $2 WHERE id = $1', request_id, sent.message_id)
+
+
+async def run_worker(bot, pool):
+    while True:
+        try:
+            job = await claim_job(pool)
+            if not job:
+                await asyncio.sleep(1)
+                continue
+            payload = job['payload']
+            if isinstance(payload, str):
+                payload = json.loads(payload)
+            try:
+                result = None
+                if job['kind'] == 'report_card':
+                    await update_report_card(bot, pool, int(payload['message_id']))
+                elif job['kind'] == 'takedown_card':
+                    await update_takedown_card(bot, pool, int(payload['request_id']))
+                elif job['kind'] == 'upload':
+                    from upload_jobs import process_upload
+                    async with delivery_slot():
+                        result = await process_upload(bot, pool, job['job_key'], payload)
+                elif job['kind'] in ('broadcast', 'user_notice'):
+                    await bot.send_message(int(payload['user_id']), payload['text'], parse_mode='HTML')
+                elif job['kind'] == 'delete_archive':
+                    try:
+                        await bot.delete_message(chat_id=config.CONTENT_GROUP_ID, message_id=int(payload['message_id']))
+                    except TelegramBadRequest as exc:
+                        if 'message to delete not found' not in str(exc).lower():
+                            raise
+                else:
+                    raise ValueError('Unknown background job kind')
+            except TelegramRetryAfter as exc:
+                await fail_job(pool, job, exc, int(exc.retry_after) + 1)
+            except TelegramForbiddenError as exc:
+                await fail_job(pool, job, exc, permanent=True)
+            except Exception as exc:
+                logger.exception('Background job %s failed', job['id'])
+                await fail_job(pool, job, exc, min(300, 2 ** min(job['attempts'], 8)), job['attempts'] >= 10)
+            else:
+                await complete_job(pool, job, result)
+            if job['kind'] == 'upload':
+                schedule_progress(bot, pool, payload)
+            await asyncio.sleep(0.05)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception('Background worker failure')
+            await asyncio.sleep(5)

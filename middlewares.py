@@ -9,41 +9,26 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 logger = logging.getLogger(__name__)
 
 class CallbackAntiFloodMiddleware(BaseMiddleware):
-    """
-    Kullanıcıların inline butonlara art arda hızlı tıklamasını engeller (2 saniye bekleme süresi).
-    Çift tıklama / çifte jeton harcama / çark spamını tamamen engeller.
-    """
-    def __init__(self, cooldown: float = 2.0):
+    """Ignore a duplicate click only while the same action is being handled."""
+    def __init__(self):
         super().__init__()
-        self.cooldown = cooldown
-        self.last_clicks = {}
+        self.in_flight = set()
 
     async def __call__(self, handler, event, data):
-        if not isinstance(event, CallbackQuery):
+        if not isinstance(event, CallbackQuery) or not event.from_user:
             return await handler(event, data)
-
-        user_id = event.from_user.id if event.from_user else None
-        if not user_id:
-            return await handler(event, data)
-
-        now = time.time()
-        last_time = self.last_clicks.get(user_id, 0.0)
-
-        if (now - last_time) < self.cooldown:
+        key = (event.from_user.id, event.data)
+        if key in self.in_flight:
             try:
-                await event.answer("⏳ Lütfen biraz bekleyin... (2 sn)", show_alert=False)
+                await event.answer("⏳ İşleminiz devam ediyor.")
             except Exception:
-                pass
+                logger.debug("Duplicate callback could not be acknowledged", exc_info=True)
             return
-
-        self.last_clicks[user_id] = now
-        
-        # Bellek sızıntısını önlemek için periyodik temizlik
-        if len(self.last_clicks) > 5000:
-            cutoff = now - 60.0
-            self.last_clicks = {uid: t for uid, t in self.last_clicks.items() if t > cutoff}
-
-        return await handler(event, data)
+        self.in_flight.add(key)
+        try:
+            return await handler(event, data)
+        finally:
+            self.in_flight.discard(key)
 
 class ActivityTrackingMiddleware(BaseMiddleware):
     """
@@ -116,6 +101,11 @@ class ForceSubMiddleware(BaseMiddleware):
         else:
             return await handler(event, data)
             
+        # Completed payments must be processed even if the buyer is banned or
+        # no longer satisfies the membership requirement.
+        if isinstance(event, Message) and event.successful_payment:
+            return await handler(event, data)
+
         # Kullanıcıyı DB'ye otomatik kaydet (NoneType hatalarını önler)
         # Eğer /start komutuysa kaydetme, çünkü cmd_start içinde referans sistemi için kayıt yapılıyor.
         skip_auto_insert = False
@@ -131,8 +121,11 @@ class ForceSubMiddleware(BaseMiddleware):
             return await handler(event, data)
             
         db = data.get("db")
+        force_sub_enabled = True
         if db:
             async with db.acquire() as conn:
+                setting = await conn.fetchval("SELECT value FROM app_settings WHERE key = 'force_sub_enabled'")
+                force_sub_enabled = (setting is None or bool(setting))
                 if not skip_auto_insert:
                     await conn.execute('''
                         INSERT INTO users (user_id) 
@@ -154,7 +147,7 @@ class ForceSubMiddleware(BaseMiddleware):
                                 state = data.get("state")
                                 if state:
                                     current_state = await state.get_state()
-                                    if current_state == "SupportState:waiting_for_message":
+                                    if current_state in ("SupportState:waiting_for_message", "TakedownState:waiting_for_details"):
                                         allow = True
                     elif isinstance(event, CallbackQuery):
                         if event.data.startswith("menu_support") or event.data.startswith("support_") or event.data == "cancel_main":
@@ -167,6 +160,9 @@ class ForceSubMiddleware(BaseMiddleware):
                             await event.answer("Hesabınız yasaklı! İtiraz için /destek kullanın.", show_alert=True)
                         return
                         
+        if not force_sub_enabled:
+            return await handler(event, data)
+
         try:
             not_joined = False
             for ch in CHANNELS:
@@ -210,9 +206,7 @@ class ForceSubMiddleware(BaseMiddleware):
                             )
                         except: pass
                 return # Engelle ve handler'a iletme
-            else:
-                return await handler(event, data)
         except Exception as e:
-            # Bot kanalda admin değilse veya kanal hatalıysa engelleme ki bot çökmesin
+            # Only membership checks are retried; never execute a handler twice.
             print(f"Force Sub Hatası: {e}")
-            return await handler(event, data)
+        return await handler(event, data)

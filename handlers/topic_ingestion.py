@@ -168,6 +168,14 @@ async def handle_topic_upload(message: Message, db: Pool):
         return
 
     file_hash = file_unique_id
+    async with db.acquire() as conn:
+        blocked = await conn.fetchval('SELECT 1 FROM blocked_media_hashes WHERE file_hash = $1', file_hash)
+    if blocked:
+        try:
+            await message.delete()
+        except Exception:
+            logger.exception("Engellenen içerik Telegram arşivinden silinemedi")
+        return
 
     # Oturumu al veya başlat
     session = await get_or_create_session(message.bot, thread_id, category, main_cat)

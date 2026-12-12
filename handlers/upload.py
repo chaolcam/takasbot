@@ -9,6 +9,8 @@ import json
 import asyncio
 import logging
 import time
+import uuid
+from upload_progress import schedule_progress, cancel_progress
 
 from keyboards.inline import get_sub_categories_menu, get_main_menu, get_admin_delete_menu
 from states import UploadState
@@ -189,7 +191,7 @@ async def start_upload(call: CallbackQuery, state: FSMContext, db: Pool):
     counts = {}
     async with db.acquire() as conn:
         user = await conn.fetchrow('SELECT nsfw_photo_tokens, nsfw_video_tokens FROM users WHERE user_id = $1', call.from_user.id)
-        rows = await conn.fetch('SELECT category, COUNT(*) FROM media_hashes WHERE main_category = $1 GROUP BY category', main_cat)
+        rows = await conn.fetch('SELECT category, COUNT(*) FROM media_hashes WHERE main_category = $1 AND is_available = TRUE GROUP BY category', main_cat)
         for row in rows:
             counts[row['category']] = row['count']
             
@@ -212,7 +214,7 @@ async def start_upload(call: CallbackQuery, state: FSMContext, db: Pool):
 @router.callback_query(F.data.startswith("cat_upload_"))
 async def category_selected_for_upload(call: CallbackQuery, state: FSMContext):
     category = call.data.split("_")[2]
-    await state.update_data(category=category, uploaded_photos=0, uploaded_videos=0, duplicate_count=0, limit_hit=False)
+    await state.update_data(category=category, upload_session=uuid.uuid4().hex, uploaded_photos=0, uploaded_videos=0, duplicate_count=0, limit_hit=False)
     await state.set_state(UploadState.waiting_for_media)
     
     try:
@@ -263,265 +265,67 @@ async def category_selected_for_upload(call: CallbackQuery, state: FSMContext):
 
 @router.callback_query(F.data == "upload_done")
 async def finish_upload(call: CallbackQuery, state: FSMContext, db: Pool):
-    user_id = call.from_user.id
-    if user_id in user_upload_locks and user_upload_locks[user_id].locked():
-        return await call.answer("⏳ İçerikleriniz arka planda kaydediliyor. Lütfen birkaç saniye bekleyip tekrar tıklayın...", show_alert=True)
-        
-    stats = user_upload_stats.get(user_id)
-    if stats and stats["processed"] < stats["queued"]:
-        return await call.answer(f"⏳ İçerikleriniz hala kaydediliyor ({stats['processed']}/{stats['queued']}). Lütfen tamamlanmasını bekleyin!", show_alert=True)
-        
-    user_upload_stats.pop(user_id, None)
-    
     data = await state.get_data()
-    photos = data.get("uploaded_photos", 0)
-    videos = data.get("uploaded_videos", 0)
-    dups = data.get("duplicate_count", 0)
-    limit_hit = data.get("limit_hit", False)
-    category = data.get("category", "")
-    
-    count = photos + videos
-    
-    limit_text = f"\n❌ <b>Günlük yükleme sınırına ulaştığın için bazı içerikler reddedildi.</b>" if limit_hit else ""
-    dup_text = f"\n⚠️ {dups} içerik sistemde zaten kayıtlı olduğu için atlandı." if dups > 0 else ""
-    
-    if count == 0:
-        msg_text = f"Herhangi bir yeni içerik yüklenmedi.{dup_text}{limit_text}"
-    else:
-        p_earned = data.get("session_p", 0)
-        v_earned = data.get("session_v", 0)
-        
-        reward_text = []
-        if p_earned > 0: reward_text.append(f"<b>{p_earned} Foto Jetonu</b>")
-        if v_earned > 0: reward_text.append(f"<b>{v_earned} Video Jetonu</b>")
-        
-        msg_text = f"✅ <b>{category}</b> kategorisine {count} adet içerik başarıyla yüklendi!{dup_text}{limit_text}\n"
-        if reward_text:
-            msg_text += f"Hesabına {' ve '.join(reward_text)} eklendi."
-        else:
-            msg_text += f"<i>(Kategori oranlarına göre hak ettiğiniz jetonlar hesabınıza tanımlanmıştır.)</i>"
-            
-    try:
-        await call.message.edit_text(msg_text, parse_mode="HTML")
-    except Exception:
-        await call.message.answer(msg_text, parse_mode="HTML")
-    
-    bot_info = await call.bot.get_me()
-    info_text = await get_profile_text(call.from_user.id, db, call.bot)
-    await call.message.answer(info_text, reply_markup=get_main_menu(call.from_user.id, bot_info.username), parse_mode="HTML")
+    session = data.get('upload_session')
+    if not session:
+        return await call.answer("Yükleme oturumu bulunamadı; menüden yeniden başlayın.", show_alert=True)
+    async with db.acquire() as conn:
+        row = await conn.fetchrow('''
+            SELECT COUNT(*) AS total,
+                COUNT(*) FILTER (WHERE status IN ('pending', 'running')) AS waiting,
+                COUNT(*) FILTER (WHERE status = 'failed') AS failed,
+                COUNT(*) FILTER (WHERE result->>'status' = 'uploaded') AS uploaded,
+                COUNT(*) FILTER (WHERE result->>'status' = 'duplicate') AS duplicate,
+                COUNT(*) FILTER (WHERE result->>'status' = 'limit') AS limited,
+                COUNT(*) FILTER (WHERE result->>'status' = 'banned') AS banned,
+                COALESCE(SUM((result->>'photo')::int), 0) AS photos,
+                COALESCE(SUM((result->>'video')::int), 0) AS videos
+            FROM background_jobs WHERE kind = 'upload' AND payload->>'session' = $1
+                AND payload->>'user_id' = $2
+        ''', session, str(call.from_user.id))
+    if row['waiting']:
+        return await call.answer(f"⏳ {row['waiting']} içerik sırada. Biraz sonra tekrar kontrol edin.", show_alert=True)
+    async with db.acquire() as conn:
+        await conn.execute('INSERT INTO closed_upload_sessions (session_id) VALUES ($1) ON CONFLICT DO NOTHING', session)
+    await cancel_progress(session)
+    text = (f"✅ Yükleme tamamlandı: {row['uploaded']} içerik.\n"
+            f"Tekrar/engellenmiş: {row['duplicate']} | Limit: {row['limited']} | Hesap engeli: {row['banned']} | Hata: {row['failed']}\n"
+            f"Kazanılan: {row['photos']} fotoğraf, {row['videos']} video jetonu.")
     await state.clear()
+    try:
+        await call.message.edit_text(text)
+    except Exception:
+        await call.message.answer(text)
+    bot_info = await call.bot.get_me()
+    profile = await get_profile_text(call.from_user.id, db, call.bot)
+    await call.message.answer(profile, reply_markup=get_main_menu(call.from_user.id, bot_info.username), parse_mode='HTML')
+    await call.answer()
+
 
 @router.message(UploadState.waiting_for_media, F.photo | F.video | F.document)
 async def handle_media_upload(message: Message, state: FSMContext, db: Pool):
-    user_id = message.from_user.id
-    if user_id not in user_upload_locks:
-        user_upload_locks[user_id] = asyncio.Lock()
-        
-    stats = user_upload_stats.setdefault(user_id, {
-        "queued": 0,
-        "processed": 0,
-        "last_edit": 0.0,
-        "pending_ui_task": None
-    })
-    stats["queued"] += 1
-    
-    # Kuyruğa ilk eleman eklendiğinde hemen butonu ve ilerlemeyi kullanıcıya göster
-    if stats["queued"] == 1:
-        await refresh_upload_ui(message.bot, user_id, state, force=True)
-    else:
-        await refresh_upload_ui(message.bot, user_id, state, force=False)
-        
-    async with user_upload_locks[user_id]:
-        await _process_media_upload(message, state, db)
-
-async def _process_media_upload(message: Message, state: FSMContext, db: Pool):
     data = await state.get_data()
-    category = data.get("category")
-    main_cat = data.get("main_category", "nsfw")
-    user_id = message.from_user.id
-    group_id = message.media_group_id
-    
-    if message.document:
-        if not message.document.mime_type or not message.document.mime_type.startswith("image/"):
-            if not group_id:
-                await message.answer("Lütfen sadece resim/video dosyası gönderin!")
-            if user_id in user_upload_stats:
-                user_upload_stats[user_id]["processed"] += 1
-                await refresh_upload_ui(message.bot, user_id, state)
-            return
-            
-        file = await message.bot.get_file(message.document.file_id)
-        downloaded = await message.bot.download_file(file.file_path)
-        downloaded.seek(0)
-        photo_file = BufferedInputFile(downloaded.read(), filename="image.jpg")
-        
-        try:
-            temp_msg = await message.bot.send_photo(chat_id=config.LOG_CHANNEL_ID, photo=photo_file)
-            file_id = temp_msg.photo[-1].file_id
-            file_hash = temp_msg.photo[-1].file_unique_id
-            await temp_msg.delete()
-        except Exception as e:
-            logger.error(f"Doc convert error: {e}")
-            if not group_id:
-                await message.answer("Dosya dönüştürülürken hata oluştu.")
-            if user_id in user_upload_stats:
-                user_upload_stats[user_id]["processed"] += 1
-                await refresh_upload_ui(message.bot, user_id, state)
-            return
-            
-        media_type = "photo"
-        is_document = True
-    else:
-        file_id = message.photo[-1].file_id if message.photo else message.video.file_id
-        file_hash = message.photo[-1].file_unique_id if message.photo else message.video.file_unique_id
-        media_type = "photo" if message.photo else "video"
-        is_document = False
-        
-    phash_str = None
-    
-    async def update_state(media_t=None, is_dup=False, is_limit=False):
-        photos = data.get("uploaded_photos", 0)
-        videos = data.get("uploaded_videos", 0)
-        dups = data.get("duplicate_count", 0)
-        limit = data.get("limit_hit", False)
-        
-        if is_dup: dups += 1
-        elif is_limit: limit = True
-        elif media_t == "photo": photos += 1
-        elif media_t == "video": videos += 1
-        
-        data["uploaded_photos"] = photos
-        data["uploaded_videos"] = videos
-        data["duplicate_count"] = dups
-        data["limit_hit"] = limit
-        
-        await state.update_data(uploaded_photos=photos, uploaded_videos=videos, duplicate_count=dups, limit_hit=limit)
-
+    if not data.get('upload_session') or not data.get('category'):
+        return await message.answer("Yükleme oturumu bulunamadı; menüden yeniden başlayın.")
+    is_document = bool(message.document)
+    if is_document and not (message.document.mime_type or '').startswith('image/'):
+        return await message.answer("Lütfen fotoğraf veya video gönderin.")
+    media = message.document if is_document else (message.photo[-1] if message.photo else message.video)
+    media_type = 'photo' if is_document or message.photo else 'video'
+    payload = {'session': data['upload_session'], 'user_id': message.from_user.id,
+               'category': data['category'], 'main_category': data.get('main_category', 'nsfw'),
+               'file_id': media.file_id, 'file_hash': media.file_unique_id,
+               'media_type': media_type, 'is_document': is_document, 'prompt_msg_id': data.get('prompt_msg_id')}
+    key = f'upload:{message.chat.id}:{message.message_id}'
     async with db.acquire() as conn:
-        user_row = await conn.fetchrow('SELECT is_banned, warnings, trust_score, uploads_today, last_upload_date, vip_until, is_mod FROM users WHERE user_id = $1', user_id)
-        if user_id != config.ADMIN_ID and user_row and (user_row['is_banned'] or user_row['warnings'] >= 3):
-            if not group_id:
-                await message.answer("❌ Hesabınız kural ihlali nedeniyle kalıcı olarak yasaklanmıştır!")
-            if user_id in user_upload_stats:
-                user_upload_stats[user_id]["processed"] += 1
-                await refresh_upload_ui(message.bot, user_id, state)
-            await state.clear()
-            return
-            
-        from datetime import datetime
-        now = datetime.now()
-        current_date = now.date()
-        
-        is_vip = user_row['vip_until'] and user_row['vip_until'] > now
-        upload_limit = 100 if is_vip else 50
-        if user_id == config.ADMIN_ID or user_row['is_mod']:
-            upload_limit = 999999
-        
-        last_up = user_row['last_upload_date']
-        uploads_today = user_row['uploads_today'] if last_up == current_date else 0
-        
-        if uploads_today >= upload_limit:
-            await update_state(is_limit=True)
-            if user_id in user_upload_stats:
-                user_upload_stats[user_id]["processed"] += 1
-                await refresh_upload_ui(message.bot, user_id, state)
-            return
-
-    # 1. Birebir Aynı Dosya Kontrolü
-    async with db.acquire() as conn:
-        exists = await conn.fetchval('SELECT id FROM media_hashes WHERE file_hash = $1', file_hash)
-        if not exists:
-            exists = await conn.fetchval('SELECT id FROM pending_media WHERE file_hash = $1', file_hash)
-            
-        if exists:
-            await update_state(media_type, is_dup=True)
-            if user_id in user_upload_stats:
-                user_upload_stats[user_id]["processed"] += 1
-                await refresh_upload_ui(message.bot, user_id, state)
-            return
-
-    # 2. Medyayı arşive doğrudan yükle
-    try:
-        await asyncio.sleep(0.08)
-        
-        async with db.acquire() as conn:
-            thread_id = await conn.fetchval('SELECT thread_id FROM category_topics WHERE category = $1 AND main_category = $2', category, main_cat)
-            
-        if is_document:
-            sent_msg = await message.bot.send_photo(
-                chat_id=config.CONTENT_GROUP_ID,
-                message_thread_id=thread_id,
-                photo=file_id,
-                caption=f"Kategori: {category}\nGönderen ID: <code>{user_id}</code>",
-                parse_mode="HTML",
-                reply_markup=get_admin_delete_menu(),
-                protect_content=False
-            )
-        else:
-            sent_msg = await message.copy_to(
-                chat_id=config.CONTENT_GROUP_ID,
-                message_thread_id=thread_id,
-                caption=f"Kategori: {category}\nGönderen ID: <code>{user_id}</code>",
-                parse_mode="HTML",
-                reply_markup=get_admin_delete_menu(),
-                protect_content=False
-            )
-    except TelegramRetryAfter as e:
-        logger.warning(f"Telegram Limitine Takıldı! {e.retry_after} saniye bekleniyor...")
-        await asyncio.sleep(e.retry_after + 1)
-        if is_document:
-            sent_msg = await message.bot.send_photo(
-                chat_id=config.CONTENT_GROUP_ID,
-                message_thread_id=thread_id,
-                photo=file_id,
-                caption=f"Kategori: {category}\nGönderen ID: <code>{user_id}</code>",
-                parse_mode="HTML",
-                reply_markup=get_admin_delete_menu(),
-                protect_content=False
-            )
-        else:
-            sent_msg = await message.copy_to(
-                chat_id=config.CONTENT_GROUP_ID,
-                message_thread_id=thread_id,
-                caption=f"Kategori: {category}\nGönderen ID: <code>{user_id}</code>",
-                parse_mode="HTML",
-                reply_markup=get_admin_delete_menu(),
-                protect_content=False
-            )
-    except Exception as e:
-        if not group_id:
-            await message.answer("Sistemsel bir hata oluştu.")
-        logger.error(f"Upload hatası: {e}")
-        if user_id in user_upload_stats:
-            user_upload_stats[user_id]["processed"] += 1
-            await refresh_upload_ui(message.bot, user_id, state)
-        return
-    
-    async with db.acquire() as conn:
+        waiting = await conn.fetchval('''
+            SELECT COUNT(*) FROM background_jobs WHERE kind = 'upload' AND status IN ('pending', 'running')
+            AND payload->>'user_id' = $1
+        ''', str(message.from_user.id))
+        if waiting >= 1000:
+            return await message.answer("Yükleme kuyruğunuz dolu. Bir kısmı işlendikten sonra devam edebilirsiniz.")
         await conn.execute('''
-            INSERT INTO media_hashes (file_hash, uploader_id, message_id, category, main_category, phash, media_type)
-            VALUES ($1, $2, $3, $4, $5, $6, $7)
-        ''', file_hash, user_id, sent_msg.message_id, category, main_cat, phash_str, media_type)
-        
-        photo_count = 1 if media_type == 'photo' else 0
-        video_count = 1 if media_type == 'video' else 0
-        p_earned, v_earned = await award_media_tokens(conn, user_id, main_cat, category, photo_count, video_count)
-        
-        await conn.execute('''
-            UPDATE users 
-            SET uploads_today = CASE WHEN last_upload_date = $2 THEN uploads_today + 1 ELSE 1 END,
-                last_upload_date = $2
-            WHERE user_id = $1
-        ''', user_id, current_date)
-        
-        if p_earned > 0 or v_earned > 0:
-            session_p = data.get("session_p", 0) + p_earned
-            session_v = data.get("session_v", 0) + v_earned
-            data["session_p"] = session_p
-            data["session_v"] = session_v
-            await state.update_data(session_p=session_p, session_v=session_v)
-    
-    await update_state(media_type)
-    if user_id in user_upload_stats:
-        user_upload_stats[user_id]["processed"] += 1
-        await refresh_upload_ui(message.bot, user_id, state)
+            INSERT INTO background_jobs (job_key, kind, payload, priority) VALUES ($1, 'upload', $2::jsonb, 3)
+            ON CONFLICT (job_key) DO NOTHING
+        ''', key, json.dumps(payload))
+    schedule_progress(message.bot, db, payload)

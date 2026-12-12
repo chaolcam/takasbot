@@ -17,12 +17,19 @@ router = Router()
 
 @router.callback_query(F.data == "menu_main")
 async def back_to_main(call: CallbackQuery, state: FSMContext, db: Pool):
+    data = await state.get_data()
+    upload_session = data.get('upload_session')
+    if upload_session:
+        from upload_progress import cancel_progress
+        async with db.acquire() as conn:
+            await conn.execute('INSERT INTO closed_upload_sessions (session_id) VALUES ($1) ON CONFLICT DO NOTHING', upload_session)
+        await cancel_progress(upload_session)
     await state.clear()
     from handlers.upload import user_upload_stats
     user_upload_stats.pop(call.from_user.id, None)
     info_text = await get_profile_text(call.from_user.id, db, call.bot)
     bot_info = await call.bot.get_me()
-    
+
     try:
         await call.message.edit_text(
             info_text,
@@ -40,7 +47,7 @@ async def show_ref_menu(call: CallbackQuery, db: Pool):
         user = await conn.fetchrow('SELECT referral_count FROM users WHERE user_id = $1', user_id)
         if not user:
             return await call.answer("Hata oluştu.")
-            
+
     bot_info = await call.bot.get_me()
     text = (
         "👥 <b>Referans (Davet) Sistemi</b>\n\n"
@@ -50,7 +57,7 @@ async def show_ref_menu(call: CallbackQuery, db: Pool):
         "<i>Bu linkle bota katılan her kişi için <b>4 Jeton (2 Foto, 2 Video)</b> kazanırsın!</i>\n"
         "<i>Ayrıca her 3 davette <b>1 Şans Çarkı (Jackpot) Çevirme Hakkı</b> kazanırsın!</i>"
     )
-    
+
     try:
         await call.message.edit_text(text, reply_markup=get_ref_menu(user_id, bot_info.username), parse_mode="HTML")
     except TelegramBadRequest:
@@ -64,66 +71,67 @@ async def daily_claim_handler(call: CallbackQuery, db: Pool):
     now = datetime.now()
     today = now.date()
     yesterday = today - timedelta(days=1)
-    
-    async with db.acquire() as conn:
-        user = await conn.fetchrow('SELECT last_daily_claim, daily_streak, nsfw_photo_tokens, nsfw_video_tokens FROM users WHERE user_id = $1', user_id)
-        if not user:
-            return await call.answer("Kullanıcı kaydı bulunamadı.", show_alert=True)
-            
-        last_claim = user['last_daily_claim']
-        streak = user['daily_streak'] or 0
-        
-        if last_claim == today:
-            tomorrow = datetime(now.year, now.month, now.day) + timedelta(days=1)
-            remaining_seconds = int((tomorrow - now).total_seconds())
-            hours_left = remaining_seconds // 3600
-            mins_left = (remaining_seconds % 3600) // 60
-            return await call.answer(
-                f"⏳ Bugünün ödülünü zaten aldınız!\n\n"
-                f"🔥 Mevcut Seriniz: {streak} Gün\n"
-                f"Yeni ödül için kalan süre: {hours_left} saat {mins_left} dakika.",
-                show_alert=True
-            )
-            
-        # Streak hesapla
-        if last_claim == yesterday:
-            new_streak = streak + 1
-        else:
-            new_streak = 1
-            
-        # Ödülleri tanımla: 1 Foto, 2 Video
-        photo_reward = 1
-        video_reward = 2
-        spin_bonus = 0
-        bonus_text = ""
-        
-        # 3. gün streak bonusu (Her 3 gün üst üste girişte: 3, 6, 9, 12...): +1 Şans Çarkı (Jackpot) Çevirme Hakkı!
-        if new_streak > 0 and new_streak % 3 == 0:
-            spin_bonus = 1
-            bonus_text += "\n\n🎰 <b>3 GÜNLÜK SERİ ÖDÜLÜ:</b> 3 gün üst üste giriş yaptığınız için <b>+1 Şans Çarkı (Jackpot) Çevirme Hakkı</b> kazandınız!"
 
-        # 7. gün streak bonusu: Ekstra +2 Foto, +2 Video
-        if new_streak > 0 and new_streak % 7 == 0:
-            photo_reward += 2
-            video_reward += 2
-            bonus_text += "\n\n🔥 <b>7 GÜNLÜK SERİ BONUSU:</b> Ekstra +2 Fotoğraf ve +2 Video Jetonu hediye edildi!"
-            
-        await conn.execute('''
-            UPDATE users 
-            SET nsfw_photo_tokens = COALESCE(nsfw_photo_tokens, 0) + $1,
-                nsfw_video_tokens = COALESCE(nsfw_video_tokens, 0) + $2,
-                extra_wheel_spins = COALESCE(extra_wheel_spins, 0) + $3,
-                last_daily_claim = $4,
-                daily_streak = $5
-            WHERE user_id = $6
-        ''', photo_reward, video_reward, spin_bonus, today, new_streak, user_id)
-        
-        await conn.execute('INSERT INTO transaction_logs (user_id, action_type, amount, description) VALUES ($1, $2, $3, $4)', user_id, 'EARN_DAILY', photo_reward + video_reward, f'Günlük giriş ödülü (Seri: {new_streak})')
-        if spin_bonus > 0:
-            await conn.execute('INSERT INTO transaction_logs (user_id, action_type, amount, description) VALUES ($1, $2, $3, $4)', user_id, 'EARN_WHEEL_STREAK', spin_bonus, f'3 Günlük seri jackpot hakkı (Seri: {new_streak})')
-        
+    async with db.acquire() as conn:
+        async with conn.transaction():
+            user = await conn.fetchrow('SELECT last_daily_claim, daily_streak, nsfw_photo_tokens, nsfw_video_tokens FROM users WHERE user_id = $1 FOR UPDATE', user_id)
+            if not user:
+                return await call.answer("Kullanıcı kaydı bulunamadı.", show_alert=True)
+
+            last_claim = user['last_daily_claim']
+            streak = user['daily_streak'] or 0
+
+            if last_claim == today:
+                tomorrow = datetime(now.year, now.month, now.day) + timedelta(days=1)
+                remaining_seconds = int((tomorrow - now).total_seconds())
+                hours_left = remaining_seconds // 3600
+                mins_left = (remaining_seconds % 3600) // 60
+                return await call.answer(
+                    f"⏳ Bugünün ödülünü zaten aldınız!\n\n"
+                    f"🔥 Mevcut Seriniz: {streak} Gün\n"
+                    f"Yeni ödül için kalan süre: {hours_left} saat {mins_left} dakika.",
+                    show_alert=True
+                )
+
+            # Streak hesapla
+            if last_claim == yesterday:
+                new_streak = streak + 1
+            else:
+                new_streak = 1
+
+            # Ödülleri tanımla: 1 Foto, 2 Video
+            photo_reward = 1
+            video_reward = 2
+            spin_bonus = 0
+            bonus_text = ""
+
+            # 3. gün streak bonusu (Her 3 gün üst üste girişte: 3, 6, 9, 12...): +1 Şans Çarkı (Jackpot) Çevirme Hakkı!
+            if new_streak > 0 and new_streak % 3 == 0:
+                spin_bonus = 1
+                bonus_text += "\n\n🎰 <b>3 GÜNLÜK SERİ ÖDÜLÜ:</b> 3 gün üst üste giriş yaptığınız için <b>+1 Şans Çarkı (Jackpot) Çevirme Hakkı</b> kazandınız!"
+
+            # 7. gün streak bonusu: Ekstra +2 Foto, +2 Video
+            if new_streak > 0 and new_streak % 7 == 0:
+                photo_reward += 2
+                video_reward += 2
+                bonus_text += "\n\n🔥 <b>7 GÜNLÜK SERİ BONUSU:</b> Ekstra +2 Fotoğraf ve +2 Video Jetonu hediye edildi!"
+
+            await conn.execute('''
+                UPDATE users
+                SET nsfw_photo_tokens = COALESCE(nsfw_photo_tokens, 0) + $1,
+                    nsfw_video_tokens = COALESCE(nsfw_video_tokens, 0) + $2,
+                    extra_wheel_spins = COALESCE(extra_wheel_spins, 0) + $3,
+                    last_daily_claim = $4,
+                    daily_streak = $5
+                WHERE user_id = $6
+            ''', photo_reward, video_reward, spin_bonus, today, new_streak, user_id)
+
+            await conn.execute('INSERT INTO transaction_logs (user_id, action_type, amount, description) VALUES ($1, $2, $3, $4)', user_id, 'EARN_DAILY', photo_reward + video_reward, f'Günlük giriş ödülü (Seri: {new_streak})')
+            if spin_bonus > 0:
+                await conn.execute('INSERT INTO transaction_logs (user_id, action_type, amount, description) VALUES ($1, $2, $3, $4)', user_id, 'EARN_WHEEL_STREAK', spin_bonus, f'3 Günlük seri jackpot hakkı (Seri: {new_streak})')
+
     await call.answer(f"🎉 Günlük ödülün hesabına eklendi! (+{photo_reward} Foto, +{video_reward} Video)", show_alert=True)
-    
+
     bot_info = await call.bot.get_me()
     info_text = await get_profile_text(user_id, db, call.bot)
     claim_msg = (
@@ -143,19 +151,19 @@ async def daily_claim_handler(call: CallbackQuery, db: Pool):
 @router.callback_query(F.data == "menu_wheel")
 async def show_wheel_menu(call: CallbackQuery, db: Pool):
     user_id = call.from_user.id
-    
+
     async with db.acquire() as conn:
         user = await conn.fetchrow('SELECT extra_wheel_spins, daily_streak FROM users WHERE user_id = $1', user_id)
         if not user:
             return await call.answer("Kullanıcı kaydı bulunamadı.", show_alert=True)
-            
+
         extra_spins = user['extra_wheel_spins'] or 0
         streak = user['daily_streak'] or 0
-        
+
     days_to_next = 3 - (streak % 3)
     if days_to_next == 0:
         days_to_next = 3
-        
+
     text = (
         "🎰 <b>ŞANS ÇARKI (SLOT MAKİNESİ)</b> 🎰\n\n"
         "Şansını dene ve büyük ödüller kazan!\n\n"
@@ -171,7 +179,7 @@ async def show_wheel_menu(call: CallbackQuery, db: Pool):
         "• 👥 <b>Her 3 arkadaşını</b> davet ederek <b>+1 Hak</b>\n"
         "• 🛒 <b>Mağaza'dan</b> Yıldız ile çevirme hakkı satın alarak"
     )
-    
+
     try:
         await call.message.edit_text(text, reply_markup=get_wheel_menu(extra_spins), parse_mode="HTML")
     except TelegramBadRequest:
@@ -189,13 +197,16 @@ async def wheel_no_spins_alert(call: CallbackQuery):
     )
 
 @router.callback_query(F.data == "wheel_buy_spin_stars")
-async def buy_wheel_spin_stars(call: CallbackQuery):
+async def buy_wheel_spin_stars(call: CallbackQuery, db: Pool):
     from keyboards.inline import get_store_spins_menu
+    from economy import get_prices
+    async with db.acquire() as conn:
+        prices = await get_prices(conn, 'stars_spin_')
     await call.message.edit_text(
         "🎰 <b>Şans Çarkı (Jackpot) Çevirme Hakları</b>\n\n"
         "Şansınızı deneyerek büyük ödüller, jetonlar ve VIP kazanabileceğiniz avantajlı paketler:\n\n"
         "İstediğiniz paketi seçerek Yıldız ile anında satın alabilirsiniz:",
-        reply_markup=get_store_spins_menu(),
+        reply_markup=get_store_spins_menu(prices),
         parse_mode="HTML"
     )
     await call.answer()
@@ -204,43 +215,41 @@ async def buy_wheel_spin_stars(call: CallbackQuery):
 async def spin_wheel(call: CallbackQuery, db: Pool):
     user_id = call.from_user.id
     now = datetime.now()
-    
+
     async with db.acquire() as conn:
-        user = await conn.fetchrow('SELECT extra_wheel_spins, vip_until FROM users WHERE user_id = $1', user_id)
-        if not user: return
-        
-        extra_spins = user['extra_wheel_spins'] or 0
-        
-        if extra_spins <= 0:
-            return await call.answer(
-                "❌ Çevirme hakkınız kalmadı!\n\n"
-                "Her 3 gün üst üste günlük giriş yaparak veya Mağaza'dan hak alabilirsiniz.",
-                show_alert=True
-            )
-            
-        # 1 adet çevirme hakkını düş
-        await conn.execute('UPDATE users SET extra_wheel_spins = extra_wheel_spins - 1 WHERE user_id = $1', user_id)
+        remaining = await conn.fetchval('''
+            UPDATE users SET extra_wheel_spins = extra_wheel_spins - 1
+            WHERE user_id = $1 AND COALESCE(extra_wheel_spins, 0) > 0
+            RETURNING extra_wheel_spins
+        ''', user_id)
+        if remaining is None:
+            return await call.answer("❌ Çevirme hakkınız kalmadı!", show_alert=True)
 
     await call.answer("🎰 Slot makinesi çevriliyor...")
-    
+
     # Telegram slot makinesi animasyonu başlat
-    dice_msg = await call.message.answer_dice(emoji="🎰")
+    try:
+        dice_msg = await call.message.answer_dice(emoji="🎰")
+    except Exception:
+        async with db.acquire() as conn:
+            await conn.execute('UPDATE users SET extra_wheel_spins = COALESCE(extra_wheel_spins, 0) + 1 WHERE user_id = $1', user_id)
+        raise
     dice_val = dice_msg.dice.value # 1 ile 64 arasında
-    
+
     # Slot makinesi dönerken bekle (Telegram animasyon süresi)
     await asyncio.sleep(2.6)
-    
+
     # Telegram Slot Makinesi Değer Haritalandırması (1-64):
     v = dice_val - 1
     r1 = v & 3
     r2 = (v >> 2) & 3
     r3 = (v >> 4) & 3
-    
+
     reward_desc = ""
     photo_win = 0
     video_win = 0
     vip_win = 0
-    
+
     if dice_val == 64:
         # 777 Jackpot!
         reward_desc = "🔥 <b>MEGA JACKPOT! (777)</b>\n👑 1 Gün VIP + 3 Foto + 3 Video Jetonu Kazandınız!"
@@ -261,58 +270,59 @@ async def spin_wheel(call: CallbackQuery, db: Pool):
         # Teselli Ödülü
         reward_desc = "🍀 <b>TESELLİ ÖDÜLÜ!</b>\n🎁 1 Fotoğraf Jetonu Kazandınız!"
         photo_win = 1
-        
+
     async with db.acquire() as conn:
-        if photo_win > 0 or video_win > 0:
-            await conn.execute('''
-                UPDATE users 
-                SET nsfw_photo_tokens = COALESCE(nsfw_photo_tokens, 0) + $1,
-                    nsfw_video_tokens = COALESCE(nsfw_video_tokens, 0) + $2
-                WHERE user_id = $3
-            ''', photo_win, video_win, user_id)
-            await conn.execute('INSERT INTO transaction_logs (user_id, action_type, amount, description) VALUES ($1, $2, $3, $4)', user_id, 'EARN_WHEEL', photo_win + video_win, f'Slot makinesi kazancı (Değer: {dice_val})')
-            
-        if vip_win > 0:
-            user = await conn.fetchrow('SELECT vip_until FROM users WHERE user_id = $1', user_id)
-            current_vip = user['vip_until']
-            if current_vip and current_vip > now:
-                new_vip = current_vip + timedelta(days=vip_win)
-                await conn.execute('UPDATE users SET vip_until = $1 WHERE user_id = $2', new_vip, user_id)
-            else:
-                new_vip = now + timedelta(days=vip_win)
+        async with conn.transaction():
+            if photo_win > 0 or video_win > 0:
                 await conn.execute('''
-                    UPDATE users 
-                    SET vip_until = $1, 
-                        vip_started_at = $3,
-                        vip_pulls_today = 0,
-                        free_pulls_today = 0,
-                        last_vip_pull_day = -1,
-                        last_free_pull_day = -1,
-                        last_free_pull_date = NULL,
-                        last_vip_pull_date = NULL 
-                    WHERE user_id = $2
-                ''', new_vip, user_id, now)
-                await conn.execute('DELETE FROM user_vip_category_pulls WHERE user_id = $1', user_id)
-            await conn.execute('INSERT INTO transaction_logs (user_id, action_type, amount, description) VALUES ($1, $2, $3, $4)', user_id, 'EARN_VIP_WHEEL', vip_win, 'Slot makinesinden 1 Gün VIP kazanıldı (777 Mega Jackpot)')
-                
-        updated_user = await conn.fetchrow('SELECT extra_wheel_spins, nsfw_photo_tokens, nsfw_video_tokens, vip_until FROM users WHERE user_id = $1', user_id)
-        
+                    UPDATE users
+                    SET nsfw_photo_tokens = COALESCE(nsfw_photo_tokens, 0) + $1,
+                        nsfw_video_tokens = COALESCE(nsfw_video_tokens, 0) + $2
+                    WHERE user_id = $3
+                ''', photo_win, video_win, user_id)
+                await conn.execute('INSERT INTO transaction_logs (user_id, action_type, amount, description) VALUES ($1, $2, $3, $4)', user_id, 'EARN_WHEEL', photo_win + video_win, f'Slot makinesi kazancı (Değer: {dice_val})')
+
+            if vip_win > 0:
+                user = await conn.fetchrow('SELECT vip_until FROM users WHERE user_id = $1 FOR UPDATE', user_id)
+                current_vip = user['vip_until']
+                if current_vip and current_vip > now:
+                    new_vip = current_vip + timedelta(days=vip_win)
+                    await conn.execute('UPDATE users SET vip_until = $1 WHERE user_id = $2', new_vip, user_id)
+                else:
+                    new_vip = now + timedelta(days=vip_win)
+                    await conn.execute('''
+                        UPDATE users
+                        SET vip_until = $1,
+                            vip_started_at = $3,
+                            vip_pulls_today = 0,
+                            free_pulls_today = 0,
+                            last_vip_pull_day = -1,
+                            last_free_pull_day = -1,
+                            last_free_pull_date = NULL,
+                            last_vip_pull_date = NULL
+                        WHERE user_id = $2
+                    ''', new_vip, user_id, now)
+                    await conn.execute('DELETE FROM user_vip_category_pulls WHERE user_id = $1', user_id)
+                await conn.execute('INSERT INTO transaction_logs (user_id, action_type, amount, description) VALUES ($1, $2, $3, $4)', user_id, 'EARN_VIP_WHEEL', vip_win, 'Slot makinesinden 1 Gün VIP kazanıldı (777 Mega Jackpot)')
+
+            updated_user = await conn.fetchrow('SELECT extra_wheel_spins, nsfw_photo_tokens, nsfw_video_tokens, vip_until FROM users WHERE user_id = $1', user_id)
+
     rem_extra = updated_user['extra_wheel_spins'] or 0
     rem_photo = updated_user['nsfw_photo_tokens'] or 0
     rem_video = updated_user['nsfw_video_tokens'] or 0
     user_vip_until = updated_user['vip_until']
-    
+
     from aiogram.utils.keyboard import InlineKeyboardBuilder
     from aiogram.types import InlineKeyboardButton
-    
+
     builder = InlineKeyboardBuilder()
     if rem_extra > 0:
         builder.row(InlineKeyboardButton(text=f"🎰 Tekrar Çevir ({rem_extra} Hak)", callback_data="wheel_spin"))
     builder.row(InlineKeyboardButton(text="🛒 Mağazadan Çevirme Hakkı Al", callback_data="wheel_buy_spin_stars"))
     builder.row(InlineKeyboardButton(text="🔙 Ana Menü", callback_data="menu_main"))
-    
+
     spin_status_text = f"<b>{rem_extra} Adet</b>"
-    
+
     vip_status_line = ""
     if vip_win > 0:
         vip_status_line = "\n👑 <b>VIP Durumu:</b> ✅ 1 Gün Eklendi (Aktif!)"
@@ -326,7 +336,7 @@ async def spin_wheel(call: CallbackQuery, db: Pool):
         f"🪙 <b>Güncel Bakiyeniz:</b> {rem_photo} Fotoğraf | {rem_video} Video"
         f"{vip_status_line}"
     )
-    
+
     await call.message.answer(result_text, reply_markup=builder.as_markup(), parse_mode="HTML")
 
     # 777 Mega Jackpot kazananı için özel kutlama mesajı
@@ -335,10 +345,10 @@ async def spin_wheel(call: CallbackQuery, db: Pool):
             "🎉 <b>TEBRİKLER! 1 GÜNLÜK VIP KAZANDINIZ!</b> 👑\n\n"
             "🔥 <b>777 Mega Jackpot</b> tutturarak hesabınıza <b>1 Günlük VIP Üyelik</b> tanımlandı!\n\n"
             "💎 <b>VIP Ayrıcalıklarınız Anında Aktif:</b>\n"
-            "• Her VIP kategorisinden günde <b>3 Fotoğraf ve 3 Video</b> özel içerik çekme hakkı\n"
+            "• VIP arşivinden günlük ortak içerik çekme hakkı\n"
             "• Normal takas kategorilerinden günde <b>10 adet Bedava İçerik</b> çekme hakkı\n"
             "• İndirdiğiniz tüm medyaları telefonunuza kaydetme ve iletme özgürlüğü\n"
-            "• Günlük 100 içerik yükleme limiti\n\n"
+            "• VIP üyelerine günlük yükleme sınırı yok\n\n"
             "✨ <i>Ana menüden <b>👑 VIP İçerik Al</b> butonuna basarak özel arşivin tadını çıkarabilirsiniz!</i>"
         )
         try:

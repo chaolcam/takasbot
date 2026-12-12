@@ -64,6 +64,7 @@ def get_main_menu(user_id: int = 0, bot_username: str = ""):
     
     # 6. Satır (Sadece Admin)
     if is_admin:
+        builder.row(InlineKeyboardButton(text="📊 Yönetici Paneli", callback_data="admin_dashboard"))
         builder.row(InlineKeyboardButton(text="👑 VIP Arşive Yükle", callback_data="admin_vip_upload"))
         
     return builder.as_markup()
@@ -81,6 +82,7 @@ def get_wheel_menu(extra_spins: int = 0):
 
 def get_store_main_menu():
     builder = InlineKeyboardBuilder()
+    builder.add(InlineKeyboardButton(text="🎁 Puan Marketi", callback_data="store_points"))
     builder.add(InlineKeyboardButton(text="🪙 Jeton Satın Al", callback_data="store_tokens"))
     builder.add(InlineKeyboardButton(text="👑 VIP Satın Al", callback_data="store_vip"))
     builder.add(InlineKeyboardButton(text="🎰 Çevirme Hakkı Satın Al", callback_data="store_spins"))
@@ -88,12 +90,12 @@ def get_store_main_menu():
     builder.adjust(1)
     return builder.as_markup()
 
-def get_store_spins_menu():
+def get_store_spins_menu(prices=None):
+    from economy import DEFAULT_SETTINGS
+    prices = prices or {n: DEFAULT_SETTINGS[f'stars_spin_{n}'] for n in (1,5,10,20)}
     builder = InlineKeyboardBuilder()
-    builder.add(InlineKeyboardButton(text="🎰 1 Çevirme - 20 ⭐️", callback_data="buy_spin_1_20"))
-    builder.add(InlineKeyboardButton(text="🎰 5 Çevirme - 90 ⭐️", callback_data="buy_spin_5_90"))
-    builder.add(InlineKeyboardButton(text="🎰 10 Çevirme - 180 ⭐️", callback_data="buy_spin_10_180"))
-    builder.add(InlineKeyboardButton(text="🎰 20 Çevirme - 340 ⭐️", callback_data="buy_spin_20_340"))
+    for n in (1,5,10,20):
+        builder.add(InlineKeyboardButton(text=f"🎰 {n} Çevirme - {prices[n]} ⭐️", callback_data=f"buy_spin_{n}_{prices[n]}"))
     builder.add(InlineKeyboardButton(text="🔙 Geri", callback_data="store_main"))
     builder.adjust(1)
     return builder.as_markup()
@@ -114,6 +116,8 @@ def get_support_menu():
     builder.row(InlineKeyboardButton(text="👑 VIP Üyelik Sorunu", callback_data="support_topic_vip"))
     builder.row(InlineKeyboardButton(text="🐛 Botta Hata/Bug Var", callback_data="support_topic_bug"))
     builder.row(InlineKeyboardButton(text="🤝 Reklam ve İşbirliği", callback_data="support_topic_collab"))
+    builder.row(InlineKeyboardButton(text="🗑️ İçerik Kaldırma Talebi", callback_data="support_remove"))
+    builder.row(InlineKeyboardButton(text="📋 Kaldırma Taleplerim", callback_data="support_my_removals"))
     builder.row(InlineKeyboardButton(text="💬 Diğer (Yazarak Anlat)", callback_data="support_topic_other"))
     builder.row(InlineKeyboardButton(text="🔙 Ana Menü", callback_data="menu_main"))
     return builder.as_markup()
@@ -126,31 +130,22 @@ def get_store_tokens_menu(main_cat: str):
     builder.adjust(1)
     return builder.as_markup()
 
-def get_store_packages_menu(media_type: str, main_cat: str):
+def get_store_packages_menu(media_type: str, main_cat: str, prices=None):
+    from economy import DEFAULT_SETTINGS
+    prices = prices or {n: DEFAULT_SETTINGS[f'stars_{media_type}_{n}'] for n in (10,20,30,40,50)}
     builder = InlineKeyboardBuilder()
-    if media_type == "photo":
-        builder.add(InlineKeyboardButton(text="10 Jeton - 30 ⭐️", callback_data=f"buy_token_{main_cat}_{media_type}_10_30"))
-        builder.add(InlineKeyboardButton(text="20 Jeton - 50 ⭐️", callback_data=f"buy_token_{main_cat}_{media_type}_20_50"))
-        builder.add(InlineKeyboardButton(text="30 Jeton - 70 ⭐️", callback_data=f"buy_token_{main_cat}_{media_type}_30_70"))
-        builder.add(InlineKeyboardButton(text="40 Jeton - 90 ⭐️", callback_data=f"buy_token_{main_cat}_{media_type}_40_90"))
-        builder.add(InlineKeyboardButton(text="50 Jeton - 100 ⭐️", callback_data=f"buy_token_{main_cat}_{media_type}_50_100"))
-    else:
-        # Video jetonları x2 fiyat
-        builder.add(InlineKeyboardButton(text="10 Jeton - 60 ⭐️", callback_data=f"buy_token_{main_cat}_{media_type}_10_60"))
-        builder.add(InlineKeyboardButton(text="20 Jeton - 100 ⭐️", callback_data=f"buy_token_{main_cat}_{media_type}_20_100"))
-        builder.add(InlineKeyboardButton(text="30 Jeton - 140 ⭐️", callback_data=f"buy_token_{main_cat}_{media_type}_30_140"))
-        builder.add(InlineKeyboardButton(text="40 Jeton - 180 ⭐️", callback_data=f"buy_token_{main_cat}_{media_type}_40_180"))
-        builder.add(InlineKeyboardButton(text="50 Jeton - 200 ⭐️", callback_data=f"buy_token_{main_cat}_{media_type}_50_200"))
-        
+    for n in (10,20,30,40,50):
+        builder.add(InlineKeyboardButton(text=f"{n} Jeton - {prices[n]} ⭐️", callback_data=f"buy_token_{main_cat}_{media_type}_{n}_{prices[n]}"))
     builder.add(InlineKeyboardButton(text="🔙 Geri", callback_data="store_tokens"))
     builder.adjust(1)
     return builder.as_markup()
 
-def get_store_vip_menu():
+def get_store_vip_menu(prices=None):
+    from economy import DEFAULT_SETTINGS
+    prices = prices or {n: DEFAULT_SETTINGS[f'stars_vip_{n}'] for n in (3,7,30)}
     builder = InlineKeyboardBuilder()
-    builder.add(InlineKeyboardButton(text="👑 3 Günlük VIP - 250 ⭐️", callback_data="buy_vip_3_250"))
-    builder.add(InlineKeyboardButton(text="👑 7 Günlük VIP - 500 ⭐️", callback_data="buy_vip_7_500"))
-    builder.add(InlineKeyboardButton(text="👑 30 Günlük VIP - 1000 ⭐️", callback_data="buy_vip_30_1000"))
+    for n in (3,7,30):
+        builder.add(InlineKeyboardButton(text=f"👑 {n} Günlük VIP - {prices[n]} ⭐️", callback_data=f"buy_vip_{n}_{prices[n]}"))
     builder.add(InlineKeyboardButton(text="🔙 Geri", callback_data="store_main"))
     builder.adjust(1)
     return builder.as_markup()
@@ -280,63 +275,26 @@ def get_mod_confirm_menu(action: str, message_id: int, uploader_id: int, reporte
         builder.adjust(1)
     return builder.as_markup()
 
-def get_vip_categories_download_menu(user_pulls: dict):
-    """
-    user_pulls: {category_name: {"photo": photo_pulls_int, "video": video_pulls_int}}
-    Her VIP kategorisinden günde 3 Fotoğraf ve 3 Video çekilebilir.
-    """
+def get_vip_categories_download_menu(remaining: int):
     builder = InlineKeyboardBuilder()
-    cats = get_vip_categories()
-    for cat in cats:
-        p_used = user_pulls.get(cat, {}).get("photo", 0)
-        v_used = user_pulls.get(cat, {}).get("video", 0)
-        rem_p = max(0, 3 - p_used)
-        rem_v = max(0, 3 - v_used)
-        
-        if rem_p > 0 or rem_v > 0:
-            btn_text = f"👑 {cat} ({rem_p} 🖼️ | {rem_v} 🎥)"
-            cb = f"vip_selcat_{cat}"
-        else:
-            btn_text = f"❌ {cat} (0/3 Doldu)"
-            cb = f"vip_full_{cat}"
-        builder.add(InlineKeyboardButton(text=btn_text, callback_data=cb))
+    for cat in get_vip_categories():
+        builder.add(InlineKeyboardButton(text=f"👑 {cat}", callback_data=f"vip_selcat_{cat}"))
     builder.adjust(1)
     builder.row(InlineKeyboardButton(text="🔙 Ana Menü", callback_data="menu_main"))
     return builder.as_markup()
 
-def get_vip_type_menu(category: str, rem_photo: int, rem_video: int):
-    """
-    Kullanıcıya seçtiği VIP kategorisinde Fotoğraf mı Video mu almak istediğini soran menü
-    """
+def get_vip_type_menu(category: str, remaining: int):
     builder = InlineKeyboardBuilder()
-    if rem_photo > 0:
-        builder.add(InlineKeyboardButton(text=f"🖼️ Fotoğraf Al ({rem_photo}/3)", callback_data=f"vip_dl_photo_{category}"))
-    else:
-        builder.add(InlineKeyboardButton(text="❌ Fotoğraf (0/3 Doldu)", callback_data="vip_typefull_photo"))
-        
-    if rem_video > 0:
-        builder.add(InlineKeyboardButton(text=f"🎥 Video Al ({rem_video}/3)", callback_data=f"vip_dl_video_{category}"))
-    else:
-        builder.add(InlineKeyboardButton(text="❌ Video (0/3 Doldu)", callback_data="vip_typefull_video"))
-        
-    builder.adjust(2)
+    if remaining:
+        builder.add(InlineKeyboardButton(text="🖼️ Fotoğraf Al", callback_data=f"vip_dl_photo_{category}"))
+        builder.add(InlineKeyboardButton(text="🎥 Video Al", callback_data=f"vip_dl_video_{category}"))
+        builder.adjust(2)
     builder.row(InlineKeyboardButton(text="🔙 Kategori Seçimine Dön", callback_data="menu_vip_download"))
     builder.row(InlineKeyboardButton(text="🏠 Ana Menü", callback_data="menu_main"))
     return builder.as_markup()
 
-def get_vip_delivery_success_menu(category: str, rem_photo: int, rem_video: int):
-    """
-    VIP içerik teslim edildikten sonraki aksiyon menüsü
-    """
-    builder = InlineKeyboardBuilder()
-    if rem_photo > 0:
-        builder.add(InlineKeyboardButton(text=f"🖼️ Fotoğraf Al ({rem_photo}/3)", callback_data=f"vip_dl_photo_{category}"))
-    if rem_video > 0:
-        builder.add(InlineKeyboardButton(text=f"🎥 Video Al ({rem_video}/3)", callback_data=f"vip_dl_video_{category}"))
-    builder.adjust(2)
-    builder.row(InlineKeyboardButton(text="📂 Başka VIP Kategori Seç", callback_data="menu_vip_download"))
-    builder.row(InlineKeyboardButton(text="🏠 Ana Menü", callback_data="menu_main"))
-    return builder.as_markup()
+def get_vip_delivery_success_menu(category: str, remaining: int):
+    return get_vip_type_menu(category, remaining)
 
 def get_vip_categories_upload_menu():
     """

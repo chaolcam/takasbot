@@ -8,6 +8,7 @@ os.environ['TZ'] = 'Europe/Istanbul'
 if hasattr(time, 'tzset'):
     time.tzset()
 from aiogram import Bot, Dispatcher
+from aiogram.fsm.storage.memory import SimpleEventIsolation
 from aiogram.enums import ParseMode
 from aiogram.client.default import DefaultBotProperties
 from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
@@ -27,6 +28,11 @@ from handlers import (
     ticket_router
 )
 import database
+from points_market import router as points_router
+from admin_panel import router as controls_router
+from background_jobs import run_worker
+from fsm_storage import PostgresStorage
+from payment_reconciliation import run_payment_reconciliation
 from middlewares import (
     ForceSubMiddleware, 
     CallbackAntiFloodMiddleware, 
@@ -155,10 +161,24 @@ from aiohttp import web
 async def handle_health_check(request):
     return web.Response(text="TakasBot is running! 🚀", status=200)
 
+async def handle_readiness(request):
+    pool = request.app.get("db_pool")
+    if pool is None:
+        return web.Response(text="Database not ready", status=503)
+    try:
+        async with asyncio.timeout(5):
+            async with pool.acquire() as conn:
+                await conn.fetchval("SELECT 1")
+    except Exception:
+        logger.exception("Readiness database check failed")
+        return web.Response(text="Database unavailable", status=503)
+    return web.Response(text="Database ready; polling status not verified", status=200)
+
 async def start_web_server():
     app = web.Application()
     app.router.add_get("/", handle_health_check)
     app.router.add_get("/health", handle_health_check)
+    app.router.add_get("/ready", handle_readiness)
     port = int(os.getenv("PORT", 8080))
     runner = web.AppRunner(app)
     await runner.setup()
@@ -179,6 +199,7 @@ async def main():
     try:
         db_pool = await database.create_pool(config.DB_URL)
         await database.init_db(db_pool)
+        web_runner.app["db_pool"] = db_pool
     except Exception as e:
         logger.error(f"Veritabanı hatası: {e}")
         await web_runner.cleanup()
@@ -188,11 +209,10 @@ async def main():
     bot = Bot(
         token=config.BOT_TOKEN,
         default=DefaultBotProperties(
-            parse_mode=ParseMode.HTML,
-            protect_content=True
+            parse_mode=ParseMode.HTML
         )
     )
-    dp = Dispatcher()
+    dp = Dispatcher(storage=PostgresStorage(db_pool), events_isolation=SimpleEventIsolation())
     
     # db_pool nesnesini handler'lara aktarabilmek için dispatcher içine koyuyoruz
     dp["db"] = db_pool
@@ -202,16 +222,18 @@ async def main():
     dp.message.outer_middleware(ActivityTrackingMiddleware())
     dp.callback_query.outer_middleware(ActivityTrackingMiddleware())
 
-    # 2. Buton anti-flood / çift tıklama önleyici (2 saniye cooldown)
-    dp.callback_query.outer_middleware(CallbackAntiFloodMiddleware(cooldown=2.0))
+    # 2. Aynı buton işlemi sürerken yinelenen tıklamaları engelle
+    dp.callback_query.outer_middleware(CallbackAntiFloodMiddleware())
 
     # 3. Zorunlu kanal takibi ve kullanıcı kaydı
     dp.message.middleware(ForceSubMiddleware())
     dp.callback_query.middleware(ForceSubMiddleware())
 
     # Router'ları (işleyicileri) dahil et
+    dp.include_router(controls_router)
     dp.include_router(admin_router)
     dp.include_router(user_router)
+    dp.include_router(points_router)
     dp.include_router(store_router)
     dp.include_router(vip_router)
     dp.include_router(upload_router)
@@ -225,13 +247,15 @@ async def main():
     
     # Win-back arka plan görevini başlat
     winback_task = asyncio.create_task(run_winback_worker(bot, db_pool))
+    background_task = asyncio.create_task(run_worker(bot, db_pool))
+    payment_task = asyncio.create_task(run_payment_reconciliation(bot, db_pool))
     
     try:
         # Telegram API geçici sunucu hatalarına (Bad Gateway vb.) karşı güvenli webhook silme döngüsü
         for attempt in range(1, 6):
             try:
                 logger.info(f"Webhook siliniyor (deneme {attempt}/5)...")
-                await bot.delete_webhook(drop_pending_updates=True)
+                await bot.delete_webhook(drop_pending_updates=False)
                 logger.info("Webhook başarıyla silindi.")
                 break
             except (TelegramServerError, TelegramNetworkError) as e:
@@ -258,6 +282,9 @@ async def main():
     finally:
         await web_runner.cleanup()
         winback_task.cancel()
+        background_task.cancel()
+        payment_task.cancel()
+        await asyncio.gather(winback_task, background_task, payment_task, return_exceptions=True)
         await db_pool.close()
         await bot.session.close()
 

@@ -1,5 +1,5 @@
-from aiogram import Router
-from aiogram.types import Message
+from aiogram import Router, F
+from aiogram.types import Message, CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton
 from aiogram.filters import Command
 from asyncpg import Pool
 import config
@@ -640,10 +640,112 @@ async def cmd_duyuru(message: Message, db: Pool):
         return await message.answer("Kullanım: /duyuru [Mesajınız]\nHTML etiketleri kullanabilirsiniz.")
         
     announcement_text = args[1]
-    status_msg = await message.answer("📢 <b>Duyuru işlemi arka planda başlatıldı.</b>\nİlerleme durumu bu mesaj üzerinden canlı güncellenecektir...", parse_mode="HTML")
-    
+    import uuid
+    broadcast_id = uuid.uuid4().hex
     async with db.acquire() as conn:
-        users = await conn.fetch('SELECT user_id FROM users WHERE is_active = TRUE')
-        
-    import asyncio
-    asyncio.create_task(_run_broadcast(message.bot, status_msg, users, announcement_text, db))
+        result = await conn.execute('''
+            INSERT INTO background_jobs (job_key, kind, payload)
+            SELECT 'broadcast:' || $1 || ':' || user_id::text, 'broadcast',
+                   jsonb_build_object('user_id', user_id, 'text', $2, 'broadcast_id', $1)
+            FROM users WHERE is_active = TRUE AND is_banned = FALSE
+            ON CONFLICT (job_key) DO NOTHING
+        ''', broadcast_id, announcement_text)
+    await message.answer(f"📢 Duyuru kuyruğa kaydedildi: {result.split()[-1]} kullanıcı. Durum: /duyuru_durum {broadcast_id}")
+
+@router.message(Command("duyuru_durum"))
+async def broadcast_status(message: Message, db: Pool):
+    if not await is_mod_or_owner(message, db):
+        return
+    args = message.text.split()
+    if len(args) != 2 or len(args[1]) != 32 or any(c not in '0123456789abcdef' for c in args[1]):
+        return await message.answer("Kullanım: /duyuru_durum [duyuru kimliği]")
+    async with db.acquire() as conn:
+        rows = await conn.fetch("SELECT status, COUNT(*) AS count FROM background_jobs WHERE job_key LIKE $1 GROUP BY status", f'broadcast:{args[1]}:%')
+    counts = {row['status']: row['count'] for row in rows}
+    await message.answer(f"📊 Duyuru: {args[1]}\nBekleyen: {counts.get('pending', 0)} | İşlenen: {counts.get('running', 0)} | Gönderilen: {counts.get('done', 0)} | Başarısız: {counts.get('failed', 0)}")
+
+@router.message(Command("kuyruk_durum"))
+async def queue_status(message: Message, db: Pool):
+    if not await is_mod_or_owner(message, db):
+        return
+    async with db.acquire() as conn:
+        rows = await conn.fetch("SELECT kind, status, COUNT(*) AS count FROM background_jobs GROUP BY kind, status ORDER BY kind, status")
+    if not rows:
+        return await message.answer("Kuyruk boş.")
+    lines = [f"{row['kind']} / {row['status']}: {row['count']}" for row in rows]
+    await message.answer("Kuyruk durumu:\n" + "\n".join(lines))
+
+@router.message(Command("kuyruk_hatalar"))
+async def queue_errors(message: Message, db: Pool):
+    if not await is_mod_or_owner(message, db):
+        return
+    async with db.acquire() as conn:
+        rows = await conn.fetch("SELECT id, kind, last_error FROM background_jobs WHERE status = 'failed' ORDER BY id DESC LIMIT 20")
+    if not rows:
+        return await message.answer("Başarısız kuyruk işi yok.")
+    from html import escape
+    lines = [f"<code>{r['id']}</code> {escape(r['kind'])}: {escape((r['last_error'] or '')[:160])}" for r in rows]
+    await message.answer("Başarısız işler:\n" + "\n".join(lines), parse_mode="HTML")
+
+@router.message(Command("kuyruk_tekrar"))
+async def queue_retry(message: Message, db: Pool):
+    if not await is_mod_or_owner(message, db):
+        return
+    args = message.text.split()
+    if len(args) != 2 or not args[1].isdigit():
+        return await message.answer("Kullanım: /kuyruk_tekrar [iş numarası]")
+    async with db.acquire() as conn:
+        changed = await conn.fetchval("UPDATE background_jobs SET status = 'pending', attempts = 0, run_after = NOW(), last_error = NULL WHERE id = $1 AND status = 'failed' RETURNING id", int(args[1]))
+    await message.answer("İş tekrar sıraya alındı." if changed else "Başarısız iş bulunamadı.")
+
+async def dashboard_text(db: Pool):
+    async with db.acquire() as conn:
+        row = await conn.fetchrow('''
+            SELECT
+              (SELECT COUNT(*) FROM upload_receipts WHERE created_at >= CURRENT_DATE AND result->>'status' = 'uploaded') AS uploads,
+              (SELECT COUNT(*) FROM user_seen_media WHERE seen_at >= CURRENT_DATE) AS downloads,
+              (SELECT COALESCE(SUM(amount), 0) FROM processed_payments WHERE created_at >= CURRENT_DATE) AS stars,
+              (SELECT COUNT(*) FROM media_reports WHERE created_at >= CURRENT_DATE) AS reports,
+              (SELECT COUNT(*) FROM takedown_requests WHERE status IN ('open','review')) AS takedowns,
+              (SELECT COUNT(*) FROM background_jobs WHERE status='pending') AS pending,
+              (SELECT COUNT(*) FROM background_jobs WHERE status='running') AS running,
+              (SELECT COUNT(*) FROM background_jobs WHERE status='failed') AS failed,
+              (SELECT COUNT(*) FROM users) AS users,
+              (SELECT COUNT(*) FROM users WHERE vip_until > NOW()) AS vip
+        ''')
+    return ("📊 <b>Yönetici Paneli — Bugün</b>\n\n"
+            f"📤 Yüklenen: <b>{row['uploads']}</b>\n"
+            f"📥 Teslim edilen: <b>{row['downloads']}</b>\n"
+            f"⭐ Bugün kaydedilen brüt ödeme: <b>{row['stars']} Yıldız</b>\n"
+            f"🚨 Şikâyet: <b>{row['reports']}</b>\n"
+            f"🗑 Açık kaldırma talebi: <b>{row['takedowns']}</b>\n\n"
+            f"⏳ Kuyruk: {row['pending']} bekliyor · {row['running']} işleniyor · {row['failed']} hata\n"
+            f"👥 Kullanıcı: {row['users']} · 👑 Aktif VIP: {row['vip']}\n\n"
+            "<i>Ödeme, işlendiği gün sayılır; iadeler düşülmez. Yükleme ve ödeme sayıları yeni sistemin kayıtlarından hesaplanır.</i>")
+
+
+def dashboard_keyboard():
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text="🛠 Yönetim Merkezi", callback_data="am_home")],
+        [InlineKeyboardButton(text="🔄 Yenile", callback_data="admin_dashboard")],
+        [InlineKeyboardButton(text="🏠 Ana Menü", callback_data="menu_main")],
+    ])
+
+@router.message(Command("panel"))
+async def admin_dashboard_command(message: Message, db: Pool):
+    if not is_owner(message) or message.chat.type != 'private':
+        return
+    await message.answer(await dashboard_text(db), reply_markup=dashboard_keyboard(), parse_mode="HTML")
+
+@router.callback_query(F.data == "admin_dashboard")
+async def admin_dashboard_callback(call: CallbackQuery, db: Pool):
+    if call.from_user.id != config.ADMIN_ID or not call.message or call.message.chat.type != 'private':
+        return await call.answer("Bu panel yalnızca yöneticinin özel sohbetinde kullanılabilir.", show_alert=True)
+    text = await dashboard_text(db)
+    from aiogram.exceptions import TelegramBadRequest
+    try:
+        await call.message.edit_text(text, reply_markup=dashboard_keyboard(), parse_mode="HTML")
+    except TelegramBadRequest as exc:
+        if 'message is not modified' not in str(exc).lower():
+            raise
+    await call.answer()

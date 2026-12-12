@@ -4,7 +4,7 @@ from aiogram import Bot
 
 async def get_profile_text(user_id: int, db: Pool, bot: Bot) -> str:
     async with db.acquire() as conn:
-        user = await conn.fetchrow('SELECT nsfw_photo_tokens, nsfw_video_tokens, warnings, trust_score, vip_until, vip_pulls_today, last_vip_pull_date, referral_count, uploads_today, last_upload_date, free_pulls_today, last_free_pull_date, vip_started_at, last_vip_pull_day, last_free_pull_day, daily_streak, extra_wheel_spins FROM users WHERE user_id = $1', user_id)
+        user = await conn.fetchrow('SELECT nsfw_photo_tokens, nsfw_video_tokens, warnings, trust_score, vip_until, vip_pulls_today, last_vip_pull_date, referral_count, uploads_today, last_upload_date, free_pulls_today, last_free_pull_date, vip_started_at, last_vip_pull_day, last_free_pull_day, daily_streak, extra_wheel_spins, points_balance, upload_limit_override, vip_daily_bonus FROM users WHERE user_id = $1', user_id)
         
     if not user:
         return "Lütfen önce /start komutunu kullanarak kayıt olun."
@@ -51,40 +51,29 @@ async def get_profile_text(user_id: int, db: Pool, bot: Bot) -> str:
         used_free = free_pulls_today if is_free_today else 0
         rem_free = max(0, 10 - used_free)
 
-        # VIP Kategori bazlı kalan hakları hesapla (Her kategori günde 3 foto, 3 video)
-        from keyboards.inline import get_vip_categories
-        vip_cats = get_vip_categories()
-        total_p_max = len(vip_cats) * 3 if vip_cats else 3
-        total_v_max = len(vip_cats) * 3 if vip_cats else 3
-        
+        from handlers.vip import vip_remaining
+        from economy import get_setting
         async with db.acquire() as conn:
-            cat_pulls = await conn.fetch('''
-                SELECT category, photo_pulls_today, video_pulls_today, last_pull_vip_day, last_pull_date 
-                FROM user_vip_category_pulls 
-                WHERE user_id = $1
-            ''', user_id)
-            
-        pulls_map = {}
-        for r in cat_pulls:
-            p_date = r['last_pull_date']
-            is_pull_today = (r['last_pull_vip_day'] == current_vip_day) and (p_date is not None and vip_started and p_date >= vip_started.date())
-            pulls_map[r['category']] = {
-                "photo": r['photo_pulls_today'] if is_pull_today else 0,
-                "video": r['video_pulls_today'] if is_pull_today else 0
-            }
-        total_p_rem = sum(max(0, 3 - pulls_map.get(c, {}).get("photo", 0)) for c in vip_cats) if vip_cats else 0
-        total_v_rem = sum(max(0, 3 - pulls_map.get(c, {}).get("video", 0)) for c in vip_cats) if vip_cats else 0
-        
+            remaining, _ = await vip_remaining(conn, user_id, vip_started or now, now)
+            vip_limit = max(0, await get_setting(conn, 'vip_daily_limit') + (user['vip_daily_bonus'] or 0))
         vip_text = (
             f"✅ <b>Aktif</b> (Kalan: {time_left_str})\n"
-            f"👑 Kalan VIP Hak: <b>{total_p_rem}/{total_p_max} Foto | {total_v_rem}/{total_v_max} Video</b>\n"
+            f"👑 Kalan VIP Hak: <b>{remaining}/{vip_limit}</b>\n"
             f"🎁 Kalan Bedava Takas: <b>{rem_free}/10</b>"
         )
-        
+
     current_date = now.date()
     up_today = uploads_today if last_upload_date == current_date else 0
-    limit = 100 if (vip_until and vip_until > now) else 50
-    
+    override = user['upload_limit_override']
+    if override is not None:
+        limit = str(override)
+    elif vip_until and vip_until > now:
+        limit = 'Sınırsız'
+    else:
+        from economy import get_setting
+        async with db.acquire() as conn:
+            limit = str(await get_setting(conn, 'upload_limit_normal'))
+
     streak_text = ""
     if streak > 0:
         days_to_spin = 3 - (streak % 3)
@@ -98,7 +87,8 @@ async def get_profile_text(user_id: int, db: Pool, bot: Bot) -> str:
         f"👑 VIP Üyelik: {vip_text}\n\n"
         f"🔞 <b>Jetonların:</b>\n"
         f"🖼️ Fotoğraf: <b>{nsfw_p_tokens}</b> | 🎥 Video: <b>{nsfw_v_tokens}</b>\n"
-        f"🎰 Şans Çarkı Hakkı: <b>{extra_spins} Adet</b>\n\n"
+        f"🎰 Şans Çarkı Hakkı: <b>{extra_spins} Adet</b>\n"
+        f"🎁 Puan: <b>{user['points_balance'] or 0}</b>\n\n"
         f"{streak_text}"
         f"⬆️ Bugün Yüklenen İçerik: <b>{up_today}/{limit}</b>\n"
         f"⚠️ Uyarı Sayısı: <b>{warnings} / 3</b>\n\n"

@@ -16,3 +16,6 @@ class SupportState(StatesGroup):
 
 class ReportState(StatesGroup):
     waiting_for_reason = State()
+
+class TakedownState(StatesGroup):
+    waiting_for_details = State()

@@ -4,7 +4,10 @@ from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
 from asyncpg import Pool
 import config
-from states import SupportState
+from html import escape
+from handlers.admin import is_mod_or_owner
+from states import SupportState, TakedownState
+from background_jobs import enqueue
 
 router = Router()
 
@@ -62,7 +65,7 @@ async def support_topic_selected(call: CallbackQuery, state: FSMContext, db: Poo
 
 @router.message(SupportState.waiting_for_message)
 async def process_support_message(message: Message, state: FSMContext, db: Pool):
-    user_msg = message.text or message.caption or "Medya İçeriği"
+    user_msg = escape(message.text or message.caption or "Medya İçeriği")
     user_id = message.from_user.id
     
     data = await state.get_data()
@@ -120,7 +123,7 @@ async def process_support_message(message: Message, state: FSMContext, db: Pool)
                 await message.bot.send_message(
                     chat_id=config.SUPPORT_GROUP_ID,
                     message_thread_id=thread_id,
-                    text=f"🆕 <b>Yeni Destek Talebi!</b>\n\n👤 <b>Kullanıcı:</b> {message.from_user.first_name} (<code>{user_id}</code>)\n💬 <b>Konu:</b> {topic_name}\n💬 <b>Mesaj:</b> {user_msg}\n\n<i>Bu konuya yazdığınız her cevap doğrudan kullanıcıya iletilecektir. Sorun çözülünce /kapat yazabilirsiniz.</i>",
+                    text=f"🆕 <b>Yeni Destek Talebi!</b>\n\n👤 <b>Kullanıcı:</b> {escape(message.from_user.first_name)} (<code>{user_id}</code>)\n💬 <b>Konu:</b> {topic_name}\n💬 <b>Mesaj:</b> {user_msg}\n\n<i>Bu konuya yazdığınız her cevap doğrudan kullanıcıya iletilecektir. Sorun çözülünce /kapat yazabilirsiniz.</i>",
                     parse_mode="HTML"
                 )
                 await message.answer("✅ Destek talebiniz oluşturuldu ve yetkililere iletildi. Lütfen yanıt bekleyin.")
@@ -133,7 +136,9 @@ async def process_support_message(message: Message, state: FSMContext, db: Pool)
 async def admin_reply_to_ticket(message: Message, db: Pool):
     if not message.message_thread_id:
         return
-        
+    if not message.from_user or not await is_mod_or_owner(message, db):
+        return
+
     # If the admin wants to close the ticket
     if message.text and message.text.strip().lower() == "/kapat":
         async with db.acquire() as conn:
@@ -176,6 +181,72 @@ async def admin_reply_to_ticket(message: Message, db: Pool):
                 print(f"Admin reply error: {e}")
                 await message.answer(f"⚠️ Kullanıcıya mesaj iletilemedi. Belki botu engellemiştir. Hata: {e}")
 
+@router.callback_query(F.data == "support_remove")
+async def start_takedown(call: CallbackQuery, state: FSMContext):
+    from keyboards.inline import get_cancel_menu
+    await state.set_state(TakedownState.waiting_for_details)
+    await call.message.edit_text(
+        "🗑 <b>İçerik Kaldırma Talebi</b>\n\n"
+        "Lütfen içeriği bulmamıza yardımcı olacak bağlantıyı, mesaj numarasını veya açıklamayı yazın. "
+        "İsterseniz neden kaldırılmasını istediğinizi de ekleyin.",
+        reply_markup=get_cancel_menu(), parse_mode="HTML")
+    await call.answer()
+
+@router.message(TakedownState.waiting_for_details, F.chat.type == "private")
+async def submit_takedown(message: Message, state: FSMContext, db: Pool):
+    details = (message.text or message.caption or '').strip()
+    if len(details) < 5 or len(details) > 2500:
+        return await message.answer("Lütfen 5–2500 karakter arasında bağlantı veya açıklama gönderin.")
+    if not config.LOG_CHANNEL_ID:
+        return await message.answer("Talep sistemi şu anda kullanılamıyor. Lütfen destekle iletişime geçin.")
+    async with db.acquire() as conn:
+        async with conn.transaction():
+            request_id = await conn.fetchval(
+                'INSERT INTO takedown_requests (user_id, details) VALUES ($1, $2) RETURNING id',
+                message.from_user.id, details)
+            await enqueue(conn, f'takedown:{request_id}', 'takedown_card', {'request_id': request_id})
+    await state.clear()
+    await message.answer(f"✅ Kaldırma talebiniz kaydedildi. Talep numarası: {request_id}. Durumu destek menüsündeki ‘Kaldırma Taleplerim’ bölümünden görebilirsiniz.")
+
+@router.callback_query(F.data == "support_my_removals")
+async def list_takedowns(call: CallbackQuery, db: Pool):
+    from keyboards.inline import get_support_menu
+    async with db.acquire() as conn:
+        rows = await conn.fetch('SELECT id, status, created_at FROM takedown_requests WHERE user_id = $1 ORDER BY id DESC LIMIT 10', call.from_user.id)
+    labels = {'open': 'Bekliyor', 'review': 'İnceleniyor', 'done': 'Sonuçlandırıldı', 'closed': 'Kapatıldı'}
+    lines = [f"• #{r['id']} — {labels.get(r['status'], 'Bekliyor')}" for r in rows]
+    await call.message.edit_text("📋 <b>Kaldırma Taleplerim</b>\n\n" + ('\n'.join(lines) if lines else 'Henüz talebiniz bulunmuyor.'), reply_markup=get_support_menu(), parse_mode="HTML")
+    await call.answer()
+
+@router.callback_query(F.data.startswith("takedown_"))
+async def decide_takedown(call: CallbackQuery, db: Pool):
+    if not call.message or call.message.chat.id != config.LOG_CHANNEL_ID:
+        return await call.answer("Bu işlem yalnızca yönetici kanalında yapılabilir.", show_alert=True)
+    if call.from_user.id != config.ADMIN_ID:
+        async with db.acquire() as conn:
+            is_mod = await conn.fetchval('SELECT is_mod FROM users WHERE user_id = $1', call.from_user.id)
+        if not is_mod:
+            return await call.answer("Bu işlem yalnızca yetkililer içindir.", show_alert=True)
+    parts = call.data.split('_')
+    if len(parts) != 3 or parts[1] not in ('review', 'done', 'closed') or not parts[2].isdigit():
+        return await call.answer("Geçersiz işlem.", show_alert=True)
+    status, request_id = parts[1], int(parts[2])
+    async with db.acquire() as conn:
+        async with conn.transaction():
+            row = await conn.fetchrow('SELECT user_id, status FROM takedown_requests WHERE id = $1 FOR UPDATE', request_id)
+            if not row:
+                return await call.answer("Talep bulunamadı.", show_alert=True)
+            if row['status'] in ('done', 'closed'):
+                return await call.answer("Talep zaten sonuçlandırılmış.", show_alert=True)
+            if row['status'] == status:
+                return await call.answer("Bu durum zaten kayıtlı.")
+            await conn.execute('UPDATE takedown_requests SET status=$2, decided_by=$3, updated_at=NOW() WHERE id=$1', request_id, status, call.from_user.id)
+            await enqueue(conn, f'takedown:{request_id}', 'takedown_card', {'request_id': request_id})
+            labels = {'review': 'inceleniyor', 'done': 'sonuçlandırıldı', 'closed': 'kapatıldı'}
+            await enqueue(conn, f'takedown-notice:{request_id}:{status}', 'user_notice', {
+                'user_id': row['user_id'], 'text': f'#{request_id} numaralı içerik kaldırma talebiniz {labels[status]}. Ayrıntı için destekle iletişime geçebilirsiniz.'})
+    await call.answer("Talep durumu kaydedildi.")
+
 @router.message(F.chat.type == "private")
 async def handle_user_reply_to_ticket(message: Message, state: FSMContext, db: Pool):
     # Komutları yok say (başka handler'lar işlesin)
@@ -199,7 +270,7 @@ async def handle_user_reply_to_ticket(message: Message, state: FSMContext, db: P
                 await message.bot.send_message(
                     chat_id=config.SUPPORT_GROUP_ID,
                     message_thread_id=thread_id,
-                    text=f"👤 <b>Kullanıcı Yanıtı:</b>\n{message.text}",
+                    text=f"👤 <b>Kullanıcı Yanıtı:</b>\n{escape(message.text)}",
                     parse_mode="HTML"
                 )
             else:

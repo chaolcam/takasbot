@@ -11,6 +11,8 @@ from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from asyncpg import Pool
 import config
+from delivery_limits import delivery_slot
+from economy import get_setting, get_prices
 from keyboards.inline import (
     get_vip_categories, 
     get_vip_categories_download_menu, 
@@ -262,7 +264,9 @@ async def _process_vip_media_upload(message: Message, state: FSMContext, db: Poo
 
     # 1. Birebir Aynı Dosya Kontrolü (Telegram Medya ID)
     async with db.acquire() as conn:
-        exists = await conn.fetchval('SELECT id FROM vip_media_hashes WHERE file_hash = $1', file_hash)
+        exists = await conn.fetchval('SELECT 1 FROM blocked_media_hashes WHERE file_hash = $1', file_hash)
+        if not exists:
+            exists = await conn.fetchval('SELECT id FROM vip_media_hashes WHERE file_hash = $1', file_hash)
         if exists:
             logger.info(f"VIP mükerrer atlandı: file_hash={file_hash} (Mevcut DB ID: {exists})")
             await update_stats(is_dup=True)
@@ -338,300 +342,96 @@ async def _process_vip_media_upload(message: Message, state: FSMContext, db: Poo
 
 # --- 2. VIP İÇERİK ALMA (KULLANICI AKIŞI) ---
 
+async def vip_remaining(conn, user_id, started, now):
+    day = int((now - started).total_seconds() / 86400)
+    used = await conn.fetchval('''
+        SELECT COALESCE(SUM(COALESCE(photo_pulls_today, 0) + COALESCE(video_pulls_today, 0)), 0)
+        FROM user_vip_category_pulls WHERE user_id = $1 AND last_pull_vip_day = $2
+          AND last_pull_date >= $3
+    ''', user_id, day, started.date())
+    limit = await get_setting(conn, 'vip_daily_limit')
+    bonus = await conn.fetchval('SELECT vip_daily_bonus FROM users WHERE user_id = $1', user_id)
+    return max(0, limit + (bonus or 0) - used), day
+
 @router.callback_query(F.data == "menu_vip_download")
 async def vip_download_start(call: CallbackQuery, db: Pool):
-    user_id = call.from_user.id
     now = datetime.now()
-    today = now.date()
-    
     async with db.acquire() as conn:
-        user = await conn.fetchrow('SELECT vip_until, vip_started_at FROM users WHERE user_id = $1', user_id)
+        user = await conn.fetchrow('SELECT vip_until, vip_started_at FROM users WHERE user_id = $1', call.from_user.id)
         if not user or not user['vip_until'] or user['vip_until'] <= now:
-            await call.message.edit_text(
-                "👑 <b>VIP İçerik Al</b>\n\n"
-                "Bu alanı kullanabilmek için aktif bir VIP üyeliğinizin olması gerekir.\n\n"
-                "💎 <b>VIP Üyelik Ayrıcalıkları:</b>\n"
-                "• Her VIP kategorisinden günde <b>3 Fotoğraf ve 3 Video</b> özel içerik çekebilme\n"
-                "• Normal takas kategorilerinden günde <b>10 adet Bedava İçerik</b> çekme hakkı\n"
-                "• Çektiğiniz tüm medyaları galeriye kaydetme ve iletme özgürlüğü\n"
-                "• Günlük 100 içerik yükleme limiti (Normal üyeler: 50)\n\n"
-                "👇 <i>Hemen VIP üye olmak için aşağıdaki butonu kullanabilirsiniz:</i>",
-                reply_markup=get_store_vip_menu(),
-                parse_mode="HTML"
-            )
+            prices = await get_prices(conn, 'stars_vip_')
+            await call.message.edit_text("👑 VIP arşivi için aktif VIP üyelik gerekir.", reply_markup=get_store_vip_menu(prices))
             await call.answer()
             return
-            
-        vip_started = user['vip_started_at'] or now
-        current_vip_day = int((now - vip_started).total_seconds() / 86400)
-
-        rows = await conn.fetch('''
-            SELECT category, photo_pulls_today, video_pulls_today, last_pull_vip_day, last_pull_date 
-            FROM user_vip_category_pulls 
-            WHERE user_id = $1
-        ''', user_id)
-        
-    user_pulls = {}
-    for r in rows:
-        p_date = r['last_pull_date']
-        is_today = (r['last_pull_vip_day'] == current_vip_day) and (p_date is not None and p_date >= vip_started.date())
-        if is_today:
-            user_pulls[r['category']] = {
-                "photo": r['photo_pulls_today'] or 0,
-                "video": r['video_pulls_today'] or 0
-            }
-        else:
-            user_pulls[r['category']] = {"photo": 0, "video": 0}
-            
-    cats = get_vip_categories()
-    if not cats:
-        await call.answer("Henüz aktif bir VIP kategorisi bulunmuyor.", show_alert=True)
-        return
-
-    status_lines = []
-    total_p_rem = 0
-    total_v_rem = 0
-    total_p_max = len(cats) * 3
-    total_v_max = len(cats) * 3
-    
-    for cat in cats:
-        cp = user_pulls.get(cat, {})
-        p_used = cp.get("photo", 0)
-        v_used = cp.get("video", 0)
-        rem_p = max(0, 3 - p_used)
-        rem_v = max(0, 3 - v_used)
-        total_p_rem += rem_p
-        total_v_rem += rem_v
-        status_lines.append(f"• <b>{cat}:</b> {rem_p}/3 🖼️ Foto | {rem_v}/3 🎥 Video")
-        
-    text = (
-        "👑 <b>VIP ÖZEL ARŞİV</b> 👑\n\n"
-        "VIP üyelerimiz her kategoriden günde <b>3 Fotoğraf ve 3 Video</b> özel içerik çekebilir!\n\n"
-        "📊 <b>Bugünkü Kalan Haklarınız:</b>\n"
-        + "\n".join(status_lines) +
-        f"\n\n🌟 <b>Toplam Kalan:</b> <b>{total_p_rem}/{total_p_max} Foto | {total_v_rem}/{total_v_max} Video</b>\n\n"
-        "👇 <i>İçerik almak istediğiniz kategoriyi seçin:</i>"
-    )
-    
-    await call.message.edit_text(
-        text,
-        reply_markup=get_vip_categories_download_menu(user_pulls),
-        parse_mode="HTML"
-    )
+        remaining, _ = await vip_remaining(conn, call.from_user.id, user['vip_started_at'] or now, now)
+    await call.message.edit_text(f"👑 <b>VIP ÖZEL ARŞİV</b>\n\nGünlük ortak kalan hakkınız: <b>{remaining}</b>\nFotoğraf veya videoyu istediğiniz kategoriden alabilirsiniz. Haklar VIP başlangıç saatinden itibaren 24 saatte bir yenilenir.", reply_markup=get_vip_categories_download_menu(remaining), parse_mode="HTML")
     await call.answer()
 
 @router.callback_query(F.data.startswith("vip_selcat_"))
 async def vip_select_category_type(call: CallbackQuery, db: Pool):
-    user_id = call.from_user.id
+    from keyboards.inline import get_vip_type_menu
     category = call.data.replace("vip_selcat_", "", 1)
     now = datetime.now()
-    
     async with db.acquire() as conn:
-        user = await conn.fetchrow('SELECT vip_until, vip_started_at FROM users WHERE user_id = $1', user_id)
+        user = await conn.fetchrow('SELECT vip_until, vip_started_at FROM users WHERE user_id = $1', call.from_user.id)
         if not user or not user['vip_until'] or user['vip_until'] <= now:
-            await call.answer("❌ VIP süreniz sona ermiş!", show_alert=True)
-            return
-            
-        vip_started = user['vip_started_at'] or now
-        current_vip_day = int((now - vip_started).total_seconds() / 86400)
-
-        pull_row = await conn.fetchrow('''
-            SELECT photo_pulls_today, video_pulls_today, last_pull_vip_day, last_pull_date 
-            FROM user_vip_category_pulls 
-            WHERE user_id = $1 AND category = $2
-        ''', user_id, category)
-        
-    p_used = 0
-    v_used = 0
-    if pull_row:
-        p_date = pull_row['last_pull_date']
-        is_today = (pull_row['last_pull_vip_day'] == current_vip_day) and (p_date is not None and p_date >= vip_started.date())
-        if is_today:
-            p_used = pull_row['photo_pulls_today'] or 0
-            v_used = pull_row['video_pulls_today'] or 0
-        
-    rem_p = max(0, 3 - p_used)
-    rem_v = max(0, 3 - v_used)
-    
-    if rem_p <= 0 and rem_v <= 0:
-        await call.answer(f"❌ '{category}' kategorisinde bugünkü tüm haklarınız doldu!", show_alert=True)
-        return
-        
-    from keyboards.inline import get_vip_type_menu
-    text = (
-        f"👑 <b>VIP Özel Arşiv — {category}</b>\n\n"
-        "Hangi tür içerik almak istiyorsunuz?\n\n"
-        f"🖼️ <b>Kalan Fotoğraf Hakkınız:</b> {rem_p}/3\n"
-        f"🎥 <b>Kalan Video Hakkınız:</b> {rem_v}/3\n\n"
-        "👇 <i>Lütfen seçiminizi yapın:</i>"
-    )
-    await call.message.edit_text(
-        text,
-        reply_markup=get_vip_type_menu(category, rem_p, rem_v),
-        parse_mode="HTML"
-    )
+            return await call.answer("❌ VIP süreniz sona ermiş!", show_alert=True)
+        remaining, _ = await vip_remaining(conn, call.from_user.id, user['vip_started_at'] or now, now)
+    await call.message.edit_text(f"👑 <b>VIP Arşiv — {category}</b>\n\nOrtak kalan hak: <b>{remaining}</b>\nİstediğiniz içerik türünü seçin.", reply_markup=get_vip_type_menu(category, remaining), parse_mode="HTML")
     await call.answer()
 
 @router.callback_query(F.data.startswith("vip_dl_photo_") | F.data.startswith("vip_dl_video_"))
 async def vip_download_media_item(call: CallbackQuery, db: Pool):
-    user_id = call.from_user.id
-    now = datetime.now()
-    
-    if call.data.startswith("vip_dl_photo_"):
-        media_type = "photo"
-        category = call.data.replace("vip_dl_photo_", "", 1)
-        type_tr = "Fotoğraf"
-    else:
-        media_type = "video"
-        category = call.data.replace("vip_dl_video_", "", 1)
-        type_tr = "Video"
-        
-    async with db.acquire() as conn:
-        user = await conn.fetchrow('SELECT vip_until, vip_started_at FROM users WHERE user_id = $1', user_id)
-        if not user or not user['vip_until'] or user['vip_until'] <= now:
-            await call.answer("❌ VIP süreniz sona ermiş!", show_alert=True)
-            return
-            
-        vip_started = user['vip_started_at'] or now
-        current_vip_day = int((now - vip_started).total_seconds() / 86400)
+    async with delivery_slot():
+        return await _vip_download_media_item(call, db)
 
-        pull_row = await conn.fetchrow('''
-            SELECT photo_pulls_today, video_pulls_today, last_pull_vip_day, last_pull_date 
-            FROM user_vip_category_pulls 
-            WHERE user_id = $1 AND category = $2
-        ''', user_id, category)
-        
-        p_used = 0
-        v_used = 0
-        if pull_row:
-            p_date = pull_row['last_pull_date']
-            is_today = (pull_row['last_pull_vip_day'] == current_vip_day) and (p_date is not None and p_date >= vip_started.date())
-            if is_today:
-                p_used = pull_row['photo_pulls_today'] or 0
-                v_used = pull_row['video_pulls_today'] or 0
-            
-        target_used = p_used if media_type == "photo" else v_used
-        if target_used >= 3:
-            await call.answer(f"❌ '{category}' kategorisinde bugünkü 3 {type_tr} hakkınız doldu!\nLütfen diğer türü veya diğer kategorileri seçiniz.", show_alert=True)
-            return
-            
-        # Kullanıcının daha önce görmediği rastgele medya seç
-        media = await conn.fetchrow('''
-            SELECT message_id FROM vip_media_hashes 
-            WHERE category = $1 
-              AND media_type = $2
-              AND message_id NOT IN (SELECT message_id FROM user_seen_media WHERE user_id = $3)
-            ORDER BY RANDOM() LIMIT 1
-        ''', category, media_type, user_id)
-        
-        if not media:
-            await call.answer(f"❌ '{category}' kategorisinde henüz görmediğiniz yeni bir {type_tr} kalmadı!\nLütfen diğer türü veya kategorileri deneyiniz.", show_alert=True)
-            return
-            
-        # Hak artırımı ve görülen medyaya ekleme
-        inc_p = 1 if media_type == "photo" else 0
-        inc_v = 1 if media_type == "video" else 0
-        
-        await conn.execute('''
-            INSERT INTO user_vip_category_pulls (user_id, category, photo_pulls_today, video_pulls_today, last_pull_vip_day, last_pull_date)
-            VALUES ($1, $2, $3, $4, $5, CURRENT_DATE)
-            ON CONFLICT (user_id, category) DO UPDATE
-            SET photo_pulls_today = CASE 
-                WHEN user_vip_category_pulls.last_pull_vip_day = $5 AND (user_vip_category_pulls.last_pull_date IS NOT NULL AND user_vip_category_pulls.last_pull_date >= $6)
-                THEN user_vip_category_pulls.photo_pulls_today + $3 
-                ELSE $3 
-            END,
-            video_pulls_today = CASE 
-                WHEN user_vip_category_pulls.last_pull_vip_day = $5 AND (user_vip_category_pulls.last_pull_date IS NOT NULL AND user_vip_category_pulls.last_pull_date >= $6)
-                THEN user_vip_category_pulls.video_pulls_today + $4 
-                ELSE $4 
-            END,
-            last_pull_vip_day = $5,
-            last_pull_date = CURRENT_DATE;
-        ''', user_id, category, inc_p, inc_v, current_vip_day, vip_started.date())
-        
-        await conn.execute('''
-            INSERT INTO user_seen_media (user_id, message_id) 
-            VALUES ($1, $2) 
-            ON CONFLICT DO NOTHING
-        ''', user_id, media['message_id'])
-
-        # Toplam kalan hakları hesapla
-        all_pulls = await conn.fetch('''
-            SELECT category, photo_pulls_today, video_pulls_today, last_pull_vip_day, last_pull_date 
-            FROM user_vip_category_pulls 
-            WHERE user_id = $1
-        ''', user_id)
-
-    cats = get_vip_categories()
-    pulls_map = {}
-    for r in all_pulls:
-        p_date = r['last_pull_date']
-        is_today = (r['last_pull_vip_day'] == current_vip_day) and (p_date is not None and p_date >= vip_started.date())
-        pulls_map[r['category']] = {
-            "photo": r['photo_pulls_today'] if is_today else 0,
-            "video": r['video_pulls_today'] if is_today else 0
-        }
-    
-    tot_rem_p = sum(max(0, 3 - pulls_map.get(c, {}).get("photo", 0)) for c in cats)
-    tot_rem_v = sum(max(0, 3 - pulls_map.get(c, {}).get("video", 0)) for c in cats)
-    tot_max_p = len(cats) * 3
-    tot_max_v = len(cats) * 3
-    
-    cat_curr = pulls_map.get(category, {})
-    new_rem_p = max(0, 3 - cat_curr.get("photo", 0))
-    new_rem_v = max(0, 3 - cat_curr.get("video", 0))
-
-    # İçeriği kullanıcıya gönder
-    try:
-        await call.bot.copy_message(
-            chat_id=user_id,
-            from_chat_id=config.CONTENT_GROUP_ID,
-            message_id=media['message_id'],
-            caption="\u200b",
-            protect_content=False
-        )
-    except Exception as e:
-        logger.error(f"VIP medya teslim hatası: {e}")
-        # Hata olduysa hakkı iade et
-        async with db.acquire() as conn:
-            if media_type == "photo":
-                await conn.execute('UPDATE user_vip_category_pulls SET photo_pulls_today = GREATEST(0, photo_pulls_today - 1) WHERE user_id = $1 AND category = $2', user_id, category)
-            else:
-                await conn.execute('UPDATE user_vip_category_pulls SET video_pulls_today = GREATEST(0, video_pulls_today - 1) WHERE user_id = $1 AND category = $2', user_id, category)
-        await call.answer("İçerik teslim edilirken bir hata oluştu.", show_alert=True)
-        return
-
+async def _vip_download_media_item(call: CallbackQuery, db: Pool):
     from keyboards.inline import get_vip_delivery_success_menu
-    result_card = (
-        "👑 <b>VIP İçerik Başarıyla Teslim Edildi!</b>\n\n"
-        f"📂 Kategori: <b>{category}</b>\n"
-        f"🏷️ Tür: <b>{type_tr}</b>\n"
-        f"🎟️ Bu kategoride kalan: <b>{new_rem_p}/3 Foto | {new_rem_v}/3 Video</b>\n"
-        f"🌟 Toplam kalan VIP hak: <b>{tot_rem_p}/{tot_max_p} Foto | {tot_rem_v}/{tot_max_v} Video</b>\n\n"
-        "<i>VIP ayrıcalığınız sayesinde bu içeriği telefonunuza kaydedebilir veya iletebilirsiniz!</i>"
-    )
-    
+    user_id, now = call.from_user.id, datetime.now()
+    media_type = "photo" if call.data.startswith("vip_dl_photo_") else "video"
+    category = call.data.replace(f"vip_dl_{media_type}_", "", 1)
+    async with db.acquire() as conn:
+        async with conn.transaction():
+            user = await conn.fetchrow('SELECT vip_until, vip_started_at FROM users WHERE user_id = $1 FOR UPDATE', user_id)
+            if not user or not user['vip_until'] or user['vip_until'] <= now:
+                return await call.answer("❌ VIP süreniz sona ermiş!", show_alert=True)
+            started = user['vip_started_at'] or now
+            remaining, day = await vip_remaining(conn, user_id, started, now)
+            if remaining <= 0:
+                return await call.answer("❌ Günlük VIP içerik hakkınız doldu.", show_alert=True)
+            media = await conn.fetchrow('''
+                SELECT message_id FROM vip_media_hashes WHERE category = $1 AND media_type = $2
+                AND message_id NOT IN (SELECT message_id FROM user_seen_media WHERE user_id = $3)
+                ORDER BY RANDOM() LIMIT 1
+            ''', category, media_type, user_id)
+            if not media:
+                return await call.answer("Bu kategoride görmediğiniz içerik kalmadı.", show_alert=True)
+            try:
+                await call.bot.copy_message(chat_id=user_id, from_chat_id=config.CONTENT_GROUP_ID,
+                    message_id=media['message_id'], caption="\u200b", protect_content=False)
+            except Exception:
+                logger.exception("VIP medya teslim hatası")
+                return await call.answer("İçerik teslim edilemedi, hakkınız korunuyor.", show_alert=True)
+            await conn.execute('''
+                INSERT INTO user_vip_category_pulls (user_id, category, photo_pulls_today, video_pulls_today, last_pull_vip_day, last_pull_date)
+                VALUES ($1, $2, $3, $4, $5, CURRENT_DATE)
+                ON CONFLICT (user_id, category) DO UPDATE SET
+                photo_pulls_today = CASE WHEN user_vip_category_pulls.last_pull_vip_day = $5 AND user_vip_category_pulls.last_pull_date >= $6 THEN COALESCE(user_vip_category_pulls.photo_pulls_today, 0) + $3 ELSE $3 END,
+                video_pulls_today = CASE WHEN user_vip_category_pulls.last_pull_vip_day = $5 AND user_vip_category_pulls.last_pull_date >= $6 THEN COALESCE(user_vip_category_pulls.video_pulls_today, 0) + $4 ELSE $4 END,
+                last_pull_vip_day = $5, last_pull_date = CURRENT_DATE
+            ''', user_id, category, int(media_type == 'photo'), int(media_type == 'video'), day, started.date())
+            await conn.execute('INSERT INTO user_seen_media (user_id, message_id) VALUES ($1, $2) ON CONFLICT DO NOTHING', user_id, media['message_id'])
+    remaining -= 1
+    text = f"✅ VIP içerik teslim edildi.\n\nOrtak kalan günlük hakkınız: <b>{remaining}</b>"
     try:
-        await call.message.edit_text(result_card, reply_markup=get_vip_delivery_success_menu(category, new_rem_p, new_rem_v), parse_mode="HTML")
+        await call.message.edit_text(text, reply_markup=get_vip_delivery_success_menu(category, remaining), parse_mode="HTML")
     except Exception:
-        await call.message.answer(result_card, reply_markup=get_vip_delivery_success_menu(category, new_rem_p, new_rem_v), parse_mode="HTML")
-        
-    await call.answer(f"✅ VIP {type_tr} teslim edildi!")
+        await call.message.answer(text, reply_markup=get_vip_delivery_success_menu(category, remaining), parse_mode="HTML")
+    await call.answer()
 
-@router.callback_query(F.data == "vip_typefull_photo")
-async def vip_full_photo_alert(call: CallbackQuery):
-    await call.answer("❌ Bu kategoride bugünkü 3 fotoğraf hakkınız doldu!\nVideo alabilir veya diğer VIP kategorilerini seçebilirsiniz.", show_alert=True)
-
-@router.callback_query(F.data == "vip_typefull_video")
-async def vip_full_video_alert(call: CallbackQuery):
-    await call.answer("❌ Bu kategoride bugünkü 3 video hakkınız doldu!\nFotoğraf alabilir veya diğer VIP kategorilerini seçebilirsiniz.", show_alert=True)
-
-@router.callback_query(F.data.startswith("vip_full_"))
-async def vip_category_all_full_alert(call: CallbackQuery):
-    cat = call.data.replace("vip_full_", "", 1)
-    await call.answer(f"❌ '{cat}' kategorisinde bugünkü tüm haklarınız (3 Foto + 3 Video) doldu!\nLütfen diğer VIP kategorilerinden seçim yapınız.", show_alert=True)
-
+@router.callback_query(F.data.startswith("vip_full_") | F.data.startswith("vip_typefull_"))
+async def vip_full_alert(call: CallbackQuery):
+    await call.answer("Günlük VIP hakkınızı kontrol etmek için menüyü yenileyin.", show_alert=True)
 
 # --- 3. ADMIN VIP İÇERİK SİLME ---
 
@@ -646,12 +446,14 @@ async def admin_delete_vip_media(call: CallbackQuery, db: Pool):
     except Exception:
         return
         
+    if not call.message or call.message.chat.id != config.CONTENT_GROUP_ID or call.message.message_id != msg_id:
+        return await call.answer("Bu işlem yalnızca arşivde yapılabilir.", show_alert=True)
+    from background_jobs import enqueue
     async with db.acquire() as conn:
-        await conn.execute('DELETE FROM vip_media_hashes WHERE message_id = $1', msg_id)
-        
-    try:
-        await call.message.edit_reply_markup(reply_markup=None)
-    except Exception:
-        pass
-        
-    await call.answer("🗑️ Bu içerik VIP arşivinden ve veritabanından kalıcı olarak silindi!", show_alert=True)
+        async with conn.transaction():
+            removed = await conn.fetchrow('DELETE FROM vip_media_hashes WHERE message_id = $1 RETURNING file_hash', msg_id)
+            if not removed:
+                return await call.answer("İçerik zaten silinmiş.", show_alert=True)
+            await conn.execute("INSERT INTO blocked_media_hashes (file_hash, reason) VALUES ($1, 'vip_removed') ON CONFLICT DO NOTHING", removed['file_hash'])
+            await enqueue(conn, f'delete:{msg_id}', 'delete_archive', {'message_id': msg_id})
+    await call.answer("VIP içeriği gönderimden kaldırıldı; arşivden silme sıraya alındı.", show_alert=True)
