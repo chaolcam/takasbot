@@ -45,7 +45,7 @@ async def process_upload(bot, pool, job_key, payload):
             user = await conn.fetchrow('''SELECT is_banned, warnings, is_mod, vip_until,
                 uploads_today, last_upload_date, upload_limit_override FROM users WHERE user_id = $1 FOR UPDATE''', uid)
             normal_limit = await get_setting(conn, 'upload_limit_normal')
-            if not user or (uid != config.ADMIN_ID and (user['is_banned'] or (user['warnings'] or 0) >= 3)):
+            if not user or (uid != config.ADMIN_ID and user['is_banned']):
                 result = {'status': 'banned'}
             elif await conn.fetchval('SELECT 1 FROM blocked_media_hashes WHERE file_hash = $1', file_hash):
                 result = {'status': 'duplicate'}

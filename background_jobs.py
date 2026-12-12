@@ -64,8 +64,10 @@ async def update_report_card(bot, pool, message_id):
     async with pool.acquire() as conn:
         case = await conn.fetchrow('''
             SELECT c.message_id, c.card_message_id, c.status, c.last_action, c.decided_by, c.decided_at,
-                   c.warning_applied, m.category, COALESCE(c.uploader_id, m.uploader_id) AS uploader_id,
-                   u.warnings, u.is_banned, m.is_available, COUNT(r.user_id) FILTER (WHERE r.active) AS reports,
+                   c.warning_applied, c.card_is_text, m.category, COALESCE(c.uploader_id, m.uploader_id) AS uploader_id,
+                   u.warnings, u.is_banned, m.is_available,
+                   (SELECT status FROM background_jobs WHERE job_key = 'delete:' || c.message_id::text) AS delete_status,
+                   COUNT(r.user_id) FILTER (WHERE r.active) AS reports,
                    COUNT(r.user_id) FILTER (WHERE r.active AND r.reason = 'pedo') AS pedo,
                    COUNT(r.user_id) FILTER (WHERE r.active AND r.reason = 'cat') AS cat,
                    COUNT(r.user_id) FILTER (WHERE r.active AND r.reason = 'spam') AS spam
@@ -79,8 +81,11 @@ async def update_report_card(bot, pool, message_id):
     import html
     category = html.escape(case['category'] or '-')
     status = 'Silindi' if case['status'] == 'deleted' else ('Yayında' if case['is_available'] else 'Gönderimi durduruldu')
-    action_names = {'auto_hidden': '5 şikâyetle otomatik durduruldu', 'hide': 'Yönetici durdurdu',
-                    'restore': 'Yönetici yeniden açtı', 'delete': 'Yönetici kalıcı silme istedi'}
+    action_names = {'auto_hidden': '5 şikâyetle otomatik durduruldu', 'auto_pedo': 'Ciddi şikâyetle geçici durduruldu',
+                    'hide': 'Yönetici durdurdu', 'restore': 'Yönetici yeniden açtı', 'delete': 'Yönetici kalıcı silme istedi',
+                    'approved_cat': 'Kategori düzeltildi', 'rejected_cat': 'Kategori şikâyeti reddedildi',
+                    'approved_spam': 'Spam şikâyeti onaylandı', 'rejected_spam': 'Spam şikâyeti reddedildi',
+                    'approved_pedo': 'İstismar şikâyeti onaylandı', 'rejected_pedo': 'İstismar şikâyeti reddedildi'}
     last_action = action_names.get(case['last_action'], 'Henüz karar verilmedi')
     actor = f" · Yetkili: <code>{case['decided_by']}</code>" if case['decided_by'] else ''
     action_time = f" · {case['decided_at'].strftime('%d.%m.%Y %H:%M')}" if case['decided_at'] else ''
@@ -89,10 +94,18 @@ async def update_report_card(bot, pool, message_id):
             f"📂 Kategori: {category}\n👤 Yükleyen: <code>{case['uploader_id'] or 0}</code>\n"
             f"📊 Farklı kullanıcı: <b>{case['reports']}</b>\n"
             f"📌 Şikâyet sebepleri: İstismar {case['pedo']} · Yanlış kategori {case['cat']} · Spam/kalitesiz {case['spam']}\n"
-            f"⚠️ Kullanıcı uyarısı: {case['warnings'] or 0}/3 · {'Banlı' if case['is_banned'] else 'Banlı değil'}\n"
+            f"⚠️ Kullanıcı uyarısı: {case['warnings'] or 0}/5 · {'Banlı' if case['is_banned'] else 'Banlı değil'}\n"
             f"Durum: <b>{status}</b>\n"
             f"Son karar: <b>{last_action}</b>{actor}{action_time}")
-    markup = InlineKeyboardMarkup(inline_keyboard=[
+    if case['status'] == 'deleted':
+        delete_state = {'done': 'Arşivden silindi', 'failed': 'Arşivden silinemedi; kontrol gerekiyor'}.get(case['delete_status'], 'Arşivden silinmesi bekleniyor')
+        text += f'\n🗑 {delete_state}'
+    decisions = []
+    for reason, label in [('cat', 'Kategori'), ('spam', 'Spam'), ('pedo', 'İstismar')]:
+        if case[reason]:
+            decisions.append([InlineKeyboardButton(text=f'✅ {label} onayla', callback_data=f'decision_ok_{reason}_{message_id}'),
+                              InlineKeyboardButton(text=f'❌ {label} reddet', callback_data=f'decision_no_{reason}_{message_id}')])
+    markup = InlineKeyboardMarkup(inline_keyboard=decisions + [
         [InlineKeyboardButton(text='⏸ Gönderimi durdur', callback_data=f'case_hide_{message_id}'),
          InlineKeyboardButton(text='▶️ Yeniden yayına al', callback_data=f'case_restore_{message_id}')],
         [InlineKeyboardButton(text='🗑 Kalıcı sil', callback_data=f'case_delete_{message_id}')],
@@ -101,12 +114,19 @@ async def update_report_card(bot, pool, message_id):
          InlineKeyboardButton(text='🔓 Ban kaldır' if case['is_banned'] else '🚫 Kullanıcıyı banla',
                               callback_data=f"case_{'unban' if case['is_banned'] else 'ban'}_{message_id}")],
     ])
+    text_only = bool(case['pedo']) or case['last_action'] == 'approved_pedo'
+    if text_only:
+        text += '\n🔒 Hassas şikâyet: içerik log grubuna kopyalanmaz.'
     old_card_id = case['card_message_id']
-    if case['card_message_id']:
+    if case['card_message_id'] and bool(case['card_is_text']) == text_only:
         try:
             try:
-                await bot.edit_message_caption(chat_id=config.LOG_CHANNEL_ID, message_id=case['card_message_id'],
-                                               caption=text, reply_markup=markup, parse_mode='HTML')
+                if text_only:
+                    await bot.edit_message_text(chat_id=config.LOG_CHANNEL_ID, message_id=case['card_message_id'],
+                                                text=text, reply_markup=markup, parse_mode='HTML')
+                else:
+                    await bot.edit_message_caption(chat_id=config.LOG_CHANNEL_ID, message_id=case['card_message_id'],
+                                                   caption=text, reply_markup=markup, parse_mode='HTML')
             except TelegramBadRequest as exc:
                 error = str(exc).lower()
                 if 'there is no caption' not in error and 'message can not be edited' not in error:
@@ -122,16 +142,21 @@ async def update_report_card(bot, pool, message_id):
                 return
             if 'message to edit not found' not in error:
                 raise
-    try:
-        sent = await bot.copy_message(chat_id=config.LOG_CHANNEL_ID, from_chat_id=config.CONTENT_GROUP_ID,
-                                      message_id=message_id, caption=text, reply_markup=markup,
-                                      parse_mode='HTML', protect_content=False)
-    except TelegramBadRequest:
-        # Keep moderation available if the original archive message is no longer accessible.
+    if text_only:
         sent = await bot.send_message(config.LOG_CHANNEL_ID, text, reply_markup=markup,
                                       parse_mode='HTML', protect_content=False)
+    else:
+        try:
+            sent = await bot.copy_message(chat_id=config.LOG_CHANNEL_ID, from_chat_id=config.CONTENT_GROUP_ID,
+                                          message_id=message_id, caption=text, reply_markup=markup,
+                                          parse_mode='HTML', protect_content=False)
+        except TelegramBadRequest:
+            # Keep moderation available if the original archive message is no longer accessible.
+            sent = await bot.send_message(config.LOG_CHANNEL_ID, text, reply_markup=markup,
+                                          parse_mode='HTML', protect_content=False)
+            text_only = True
     async with pool.acquire() as conn:
-        await conn.execute('UPDATE report_cases SET card_message_id = $2 WHERE message_id = $1', message_id, sent.message_id)
+        await conn.execute('UPDATE report_cases SET card_message_id = $2, card_is_text = $3 WHERE message_id = $1', message_id, sent.message_id, text_only)
     if old_card_id and old_card_id != sent.message_id:
         try:
             await bot.delete_message(config.LOG_CHANNEL_ID, old_card_id)
@@ -214,6 +239,9 @@ async def run_worker(bot, pool):
                 await fail_job(pool, job, exc, min(300, 2 ** min(job['attempts'], 8)), job['attempts'] >= 10)
             else:
                 await complete_job(pool, job, result)
+            if job['kind'] == 'delete_archive':
+                async with pool.acquire() as conn:
+                    await enqueue(conn, f"report:{int(payload['message_id'])}", 'report_card', {'message_id': int(payload['message_id'])})
             if job['kind'] == 'upload':
                 schedule_progress(bot, pool, payload)
             await asyncio.sleep(0.05)

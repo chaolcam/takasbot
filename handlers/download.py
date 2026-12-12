@@ -25,7 +25,7 @@ async def start_download(call: CallbackQuery, state: FSMContext, db: Pool):
     counts = {}
     async with db.acquire() as conn:
         user = await conn.fetchrow('SELECT is_banned, warnings, nsfw_photo_tokens, nsfw_video_tokens FROM users WHERE user_id = $1', call.from_user.id)
-        if call.from_user.id != config.ADMIN_ID and user and (user['is_banned'] or user['warnings'] >= 3):
+        if call.from_user.id != config.ADMIN_ID and user and user['is_banned']:
             await call.answer("❌ Hesabınız kural ihlali nedeniyle yasaklanmıştır!", show_alert=True)
             return
 

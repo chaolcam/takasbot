@@ -122,6 +122,9 @@ async def init_db(pool):
         await conn.execute('ALTER TABLE report_cases ADD COLUMN IF NOT EXISTS decided_at TIMESTAMPTZ')
         await conn.execute('ALTER TABLE report_cases ADD COLUMN IF NOT EXISTS uploader_id BIGINT')
         await conn.execute('ALTER TABLE report_cases ADD COLUMN IF NOT EXISTS warning_applied BOOLEAN NOT NULL DEFAULT FALSE')
+        await conn.execute('ALTER TABLE report_cases ADD COLUMN IF NOT EXISTS manual_hidden BOOLEAN NOT NULL DEFAULT FALSE')
+        await conn.execute('ALTER TABLE report_cases ADD COLUMN IF NOT EXISTS card_is_text BOOLEAN NOT NULL DEFAULT FALSE')
+        await conn.execute("UPDATE report_cases SET manual_hidden = TRUE WHERE last_action = 'hide' AND NOT manual_hidden")
         await conn.execute('''UPDATE report_cases c SET uploader_id = m.uploader_id
             FROM media_hashes m WHERE c.message_id = m.message_id AND c.uploader_id IS NULL''')
         await conn.execute('''
@@ -143,6 +146,8 @@ async def init_db(pool):
             )
         ''')
         await conn.execute('ALTER TABLE media_reports ADD COLUMN IF NOT EXISTS active BOOLEAN NOT NULL DEFAULT TRUE')
+        await conn.execute('ALTER TABLE media_reports ADD COLUMN IF NOT EXISTS refund_granted BOOLEAN NOT NULL DEFAULT FALSE')
+        await conn.execute('ALTER TABLE media_reports ADD COLUMN IF NOT EXISTS decision TEXT')
         await conn.execute('ALTER TABLE background_jobs ADD COLUMN IF NOT EXISTS lease_token TEXT')
         await conn.execute('ALTER TABLE background_jobs ADD COLUMN IF NOT EXISTS result JSONB')
         await conn.execute('ALTER TABLE background_jobs ADD COLUMN IF NOT EXISTS priority SMALLINT NOT NULL DEFAULT 4')

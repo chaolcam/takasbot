@@ -44,7 +44,7 @@ async def cmd_admin_help(message: Message, db: Pool):
         "<code>/listele</code> - Sistemdeki en çok jetona, yıldıza sahip olanları ve VIP üyeleri listeler.\n"
         "<code>/ban [ID]</code> - Kullanıcıyı süresiz yasaklar.\n"
         "<code>/unban [ID]</code> - Kullanıcının yasağını açar ve uyarılarını sıfırlar.\n"
-        "<code>/warn [ID]</code> - Kullanıcıya 1 uyarı verir. (3 uyarı = Otomatik Ban)\n"
+        "<code>/warn [ID]</code> - Kullanıcıya 1 uyarı verir. (5 uyarı = Otomatik Ban)\n"
         "<code>/unwarn [ID]</code> - Kullanıcının 1 uyarısını siler.\n"
     )
     
@@ -400,17 +400,17 @@ async def cmd_warn(message: Message, db: Pool):
     async with db.acquire() as conn:
         await conn.execute('UPDATE users SET warnings = warnings + 1 WHERE user_id = $1', target_id)
         warns = await conn.fetchval('SELECT warnings FROM users WHERE user_id = $1', target_id)
-        if warns >= 3:
+        if warns >= 5:
             await conn.execute('UPDATE users SET is_banned = TRUE WHERE user_id = $1', target_id)
             try:
-                await message.bot.send_message(target_id, f"❌ <b>Hesabınız Yasaklandı!</b>\n\n<b>Uyarı Sebebi:</b> {reason}\n\nToplam 3/3 uyarıya ulaştığınız için hesabınız kalıcı olarak yasaklanmıştır. İtiraz için /destek kullanabilirsiniz.", parse_mode="HTML")
+                await message.bot.send_message(target_id, f"❌ <b>Hesabınız Yasaklandı!</b>\n\n<b>Uyarı Sebebi:</b> {reason}\n\nToplam 3/5 uyarıya ulaştığınız için hesabınız kalıcı olarak yasaklanmıştır. İtiraz için /destek kullanabilirsiniz.", parse_mode="HTML")
             except: pass
-            await message.answer(f"⚠️ {target_id} ID'li kullanıcıya 1 uyarı eklendi. Toplam Uyarı: {warns}/3\n🚨 Kullanıcı 3 uyarı sınırını geçtiği için OTOMATİK BANLANDI!")
+            await message.answer(f"⚠️ {target_id} ID'li kullanıcıya 1 uyarı eklendi. Toplam Uyarı: {warns}/5\n🚨 Kullanıcı 5 uyarı sınırını geçtiği için OTOMATİK BANLANDI!")
         else:
             try:
-                await message.bot.send_message(target_id, f"⚠️ <b>Uyarı Aldınız! ({warns}/3)</b>\n\n<b>Sebep:</b> {reason}\n\nLütfen kurallara uyun. 3 uyarıya ulaştığınızda kalıcı olarak yasaklanacaksınız.", parse_mode="HTML")
+                await message.bot.send_message(target_id, f"⚠️ <b>Uyarı Aldınız! ({warns}/5)</b>\n\n<b>Sebep:</b> {reason}\n\nLütfen kurallara uyun. 5 uyarıya ulaştığınızda kalıcı olarak yasaklanacaksınız.", parse_mode="HTML")
             except: pass
-            await message.answer(f"⚠️ {target_id} ID'li kullanıcıya 1 uyarı eklendi. Toplam Uyarı: {warns}/3")
+            await message.answer(f"⚠️ {target_id} ID'li kullanıcıya 1 uyarı eklendi. Toplam Uyarı: {warns}/5")
 
 @router.message(Command("unwarn"))
 async def cmd_unwarn(message: Message, db: Pool):
@@ -422,7 +422,7 @@ async def cmd_unwarn(message: Message, db: Pool):
     async with db.acquire() as conn:
         await conn.execute('UPDATE users SET warnings = GREATEST(0, warnings - 1) WHERE user_id = $1', target_id)
         warns = await conn.fetchval('SELECT warnings FROM users WHERE user_id = $1', target_id)
-    await message.answer(f"✅ {target_id} ID'li kullanıcının 1 uyarısı silindi. Mevcut Uyarı: {warns}/3")
+    await message.answer(f"✅ {target_id} ID'li kullanıcının 1 uyarısı silindi. Mevcut Uyarı: {warns}/5")
 
 @router.message(Command("listele"))
 async def cmd_listele(message: Message, db: Pool):
@@ -524,7 +524,7 @@ async def cmd_incele(message: Message, db: Pool):
         f"<b>Kullanıcı Adı:</b> @{user['username'] if user['username'] else 'Yok'}\n\n"
         f"<b>Banlı mı?:</b> {banned}\n"
         f"<b>Yetkili mi?:</b> {mod}\n"
-        f"<b>Uyarı Sayısı:</b> {user['warnings']}/3\n"
+        f"<b>Uyarı Sayısı:</b> {user['warnings']}/5\n"
         f"<b>VIP Durumu:</b> {vip_status}\n\n"
         f"<b>Jetonları:</b> {user['nsfw_photo_tokens']} Foto, {user['nsfw_video_tokens']} Video\n"
         f"<b>🎰 Çark (Spin) Hakkı:</b> {user['extra_wheel_spins'] or 0}\n"

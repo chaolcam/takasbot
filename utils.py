@@ -91,7 +91,7 @@ async def get_profile_text(user_id: int, db: Pool, bot: Bot) -> str:
         f"🎁 Puan: <b>{user['points_balance'] or 0}</b>\n\n"
         f"{streak_text}"
         f"⬆️ Bugün Yüklenen İçerik: <b>{up_today}/{limit}</b>\n"
-        f"⚠️ Uyarı Sayısı: <b>{warnings} / 3</b>\n\n"
+        f"⚠️ Uyarı Sayısı: <b>{warnings} / 5</b>\n\n"
         "👇 Ne yapmak istersin?"
     )
     return info_text

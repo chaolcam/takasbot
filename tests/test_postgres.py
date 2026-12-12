@@ -509,6 +509,54 @@ class PostgresIntegration(unittest.IsolatedAsyncioTestCase):
             async with self.pool.acquire() as conn:
                 self.assertFalse(await conn.fetchval('SELECT is_banned FROM users WHERE user_id=99'))
 
+    async def test_category_decision_refunds_once_and_restores_under_five(self):
+        for uid in (99, 1, 2, 3, 4, 5): await self.add_user(uid)
+        async with self.pool.acquire() as conn:
+            await conn.execute("INSERT INTO media_hashes (file_hash,uploader_id,message_id,category,main_category,media_type,is_available) VALUES ('cat1',99,44,'İfşa','nsfw','photo',false)")
+            await conn.execute("INSERT INTO report_cases (message_id,uploader_id,status,last_action) VALUES (44,99,'hidden','auto_hidden')")
+            await conn.executemany("INSERT INTO media_reports (message_id,user_id,reason) VALUES (44,$1,'cat')", [(i,) for i in range(1,6)])
+        call = SimpleNamespace(from_user=SimpleNamespace(id=999), answer=AsyncMock())
+        # category index 0 is Gizli Çekim
+        await moderation.resolve_reports(call, self.pool, 44, 'cat', True, 0)
+        async with self.pool.acquire() as conn:
+            self.assertEqual(await conn.fetchval('SELECT category FROM media_hashes WHERE message_id=44'), 'Gizli Çekim')
+            self.assertTrue(await conn.fetchval('SELECT is_available FROM media_hashes WHERE message_id=44'))
+            self.assertEqual(await conn.fetchval('SELECT SUM(nsfw_photo_tokens) FROM users WHERE user_id BETWEEN 1 AND 5'), 5)
+            self.assertEqual(await conn.fetchval('SELECT warnings FROM users WHERE user_id=99'), 0)
+        await moderation.resolve_reports(call, self.pool, 44, 'cat', True, 0)
+        async with self.pool.acquire() as conn:
+            self.assertEqual(await conn.fetchval('SELECT SUM(nsfw_photo_tokens) FROM users WHERE user_id BETWEEN 1 AND 5'), 5)
+
+    async def test_spam_video_refund_warns_once_and_fifth_warning_bans(self):
+        await self.add_user(99); await self.add_user(1)
+        async with self.pool.acquire() as conn:
+            await conn.execute('UPDATE users SET warnings=4 WHERE user_id=99')
+            await conn.execute("INSERT INTO media_hashes (file_hash,uploader_id,message_id,category,main_category,media_type) VALUES ('v1',99,44,'İfşa','nsfw','video')")
+            await conn.execute('INSERT INTO report_cases (message_id,uploader_id) VALUES (44,99)')
+            await conn.execute("INSERT INTO media_reports (message_id,user_id,reason) VALUES (44,1,'spam')")
+        call = SimpleNamespace(from_user=SimpleNamespace(id=999), answer=AsyncMock())
+        await asyncio.gather(*(moderation.resolve_reports(call, self.pool, 44, 'spam', True) for _ in range(2)))
+        async with self.pool.acquire() as conn:
+            self.assertEqual(await conn.fetchval('SELECT nsfw_video_tokens FROM users WHERE user_id=1'),1)
+            state=await conn.fetchrow('SELECT warnings,is_banned FROM users WHERE user_id=99')
+            self.assertEqual((state['warnings'],state['is_banned']),(5,True))
+            self.assertFalse(await conn.fetchval('SELECT EXISTS(SELECT 1 FROM media_hashes WHERE message_id=44)'))
+
+    async def test_serious_report_immediately_hides_then_reject_restores(self):
+        await self.add_user(99); await self.add_user(1)
+        async with self.pool.acquire() as conn:
+            await conn.execute("INSERT INTO media_hashes (file_hash,uploader_id,message_id,category,main_category,media_type) VALUES ('p1',99,44,'İfşa','nsfw','photo')")
+            await conn.execute('INSERT INTO user_seen_media (user_id,message_id) VALUES (1,44)')
+        call = SimpleNamespace(data='rep_pedo_44', from_user=SimpleNamespace(id=1), answer=AsyncMock(), message=SimpleNamespace(delete=AsyncMock()))
+        await moderation.handle_report_reason(call, self.pool)
+        async with self.pool.acquire() as conn:
+            self.assertFalse(await conn.fetchval('SELECT is_available FROM media_hashes WHERE message_id=44'))
+        decider = SimpleNamespace(from_user=SimpleNamespace(id=999),answer=AsyncMock())
+        await moderation.resolve_reports(decider, self.pool, 44, 'pedo', False)
+        async with self.pool.acquire() as conn:
+            self.assertTrue(await conn.fetchval('SELECT is_available FROM media_hashes WHERE message_id=44'))
+            self.assertEqual(await conn.fetchval('SELECT nsfw_photo_tokens FROM users WHERE user_id=1'),0)
+
     async def test_fsm_state_survives_storage_reconstruction(self):
         key = StorageKey(bot_id=1, chat_id=2, user_id=3)
         first = PostgresStorage(self.pool)
