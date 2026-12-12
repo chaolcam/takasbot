@@ -101,6 +101,10 @@ async def update_report_card(bot, pool, message_id):
         delete_state = {'done': 'Arşivden silindi', 'failed': 'Arşivden silinemedi; kontrol gerekiyor'}.get(case['delete_status'], 'Arşivden silinmesi bekleniyor')
         text += f'\n🗑 {delete_state}'
     decisions = []
+    archive_id = str(config.CONTENT_GROUP_ID)
+    if case['pedo'] and archive_id.startswith('-100') and archive_id[4:].isdigit() and case['status'] != 'deleted':
+        decisions.append([InlineKeyboardButton(text='🔎 Arşivdeki içeriği incele',
+                                               url=f'https://t.me/c/{archive_id[4:]}/{message_id}')])
     for reason, label in [('cat', 'Kategori'), ('spam', 'Spam'), ('pedo', 'İstismar')]:
         if case[reason]:
             decisions.append([InlineKeyboardButton(text=f'✅ {label} onayla', callback_data=f'decision_ok_{reason}_{message_id}'),

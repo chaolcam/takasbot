@@ -557,6 +557,20 @@ class PostgresIntegration(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(await conn.fetchval('SELECT is_available FROM media_hashes WHERE message_id=44'))
             self.assertEqual(await conn.fetchval('SELECT nsfw_photo_tokens FROM users WHERE user_id=1'),0)
 
+    async def test_sensitive_report_card_links_to_original_without_copy(self):
+        await self.add_user(99)
+        async with self.pool.acquire() as conn:
+            await conn.execute("INSERT INTO media_hashes (file_hash,uploader_id,message_id,category,main_category,media_type) VALUES ('s1',99,44,'İfşa','nsfw','photo')")
+            await conn.execute('INSERT INTO report_cases (message_id,uploader_id) VALUES (44,99)')
+            await conn.execute("INSERT INTO media_reports (message_id,user_id,reason) VALUES (44,1,'pedo')")
+        bot=SimpleNamespace(send_message=AsyncMock(return_value=SimpleNamespace(message_id=55)), copy_message=AsyncMock())
+        with patch('config.CONTENT_GROUP_ID', -100123456):
+            await update_report_card(bot, self.pool, 44)
+        bot.copy_message.assert_not_awaited()
+        markup=bot.send_message.await_args.kwargs['reply_markup']
+        urls=[button.url for row in markup.inline_keyboard for button in row if button.url]
+        self.assertEqual(urls, ['https://t.me/c/123456/44'])
+
     async def test_fsm_state_survives_storage_reconstruction(self):
         key = StorageKey(bot_id=1, chat_id=2, user_id=3)
         first = PostgresStorage(self.pool)
