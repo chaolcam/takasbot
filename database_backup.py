@@ -110,7 +110,7 @@ async def check_toolchain(pool):
         restore = Path(binary).with_name('pg_restore.exe' if os.name == 'nt' else 'pg_restore')
         if not restore.is_file(): raise RuntimeError('pg_restore bulunamadı')
         if client_major < server_major: raise RuntimeError(f'pg_dump {client_major}, sunucu {server_major}: uyumsuz')
-        status = f'Uyumlu: pg_dump {client_major}, sunucu {server_major}'
+        status = f'Uyumlu: pg_dump {client_major}, sunucu {server_major} · tüm şemalar'
     except Exception as exc:
         status = f'HAZIR DEĞİL: {type(exc).__name__}: {exc}'[:300]
     async with pool.acquire() as conn:
