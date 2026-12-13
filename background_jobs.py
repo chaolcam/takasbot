@@ -169,6 +169,7 @@ async def update_report_card(bot, pool, message_id):
 
 async def update_takedown_card(bot, pool, request_id):
     from html import escape
+    import re
     async with pool.acquire() as conn:
         row = await conn.fetchrow('SELECT * FROM takedown_requests WHERE id = $1', request_id)
     if not row:
@@ -184,6 +185,18 @@ async def update_takedown_card(bot, pool, request_id):
         [InlineKeyboardButton(text='✅ Sonuçlandır', callback_data=f'takedown_done_{request_id}'),
          InlineKeyboardButton(text='❌ Kapat', callback_data=f'takedown_closed_{request_id}')],
     ])
+    chat = str(config.CONTENT_GROUP_ID)
+    match = re.search(r'https?://t\.me/c/(\d+)/(\d+)(?:/(\d+))?', row['details'])
+    if match and chat.startswith('-100') and match.group(1) == chat[4:]:
+        message_id=int(match.group(3) or match.group(2))
+        async with pool.acquire() as conn:
+            exists = await conn.fetchval('SELECT EXISTS(SELECT 1 FROM media_hashes WHERE message_id=$1)',message_id)
+        if exists:
+            text += f'\n\n🔎 Eşleşen içerik: <code>{message_id}</code>'
+            markup.inline_keyboard.insert(0,[InlineKeyboardButton(text='🔎 İçeriği arşivde gör',url=f'https://t.me/c/{chat[4:]}/{message_id}')])
+            markup.inline_keyboard.insert(1,[InlineKeyboardButton(text='⏸ Gönderimi durdur (kurucu)',callback_data=f'takedownhide_{request_id}_{message_id}')])
+        else:
+            text += '\n\n⚠️ Bağlantı arşivde eşleşmedi; elle incelenmeli.'
     if row['card_message_id']:
         try:
             await bot.edit_message_text(text=text, chat_id=config.LOG_CHANNEL_ID,
@@ -206,6 +219,8 @@ async def update_takedown_card(bot, pool, request_id):
 async def run_worker(bot, pool):
     while True:
         try:
+            from runtime_health import mark
+            mark('worker')
             job = await claim_job(pool)
             if not job:
                 await asyncio.sleep(1)

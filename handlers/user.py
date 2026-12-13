@@ -58,8 +58,8 @@ async def cmd_start(message: Message, db: Pool):
                         except:
                             pass
 
-    from utils import get_profile_text
-    welcome_text = await get_profile_text(user_id, db, message.bot)
+    from utils import get_home_text
+    welcome_text = await get_home_text(user_id, db)
     bot_info = await message.bot.get_me()
     await message.answer(welcome_text, reply_markup=get_main_menu(user_id, bot_info.username), parse_mode="HTML")
 
@@ -110,8 +110,8 @@ async def check_sub_callback(call: CallbackQuery, db: Pool):
                     except:
                         pass
 
-    from utils import get_profile_text
-    welcome_text = await get_profile_text(call.from_user.id, db, call.bot)
+    from utils import get_home_text
+    welcome_text = await get_home_text(call.from_user.id, db)
     bot_info = await call.bot.get_me()
 
     await call.message.answer("✅ <b>Kanallara katıldığınız için teşekkürler!</b>\n\n" + welcome_text, reply_markup=get_main_menu(call.from_user.id, bot_info.username), parse_mode="HTML")

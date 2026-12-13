@@ -620,6 +620,24 @@ class PostgresIntegration(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(await conn.fetchval('SELECT is_available FROM media_hashes WHERE message_id=44'))
             self.assertFalse(await conn.fetchval('SELECT is_available FROM media_hashes WHERE message_id=45'))
 
+    async def test_daily_backup_uses_one_archive_per_istanbul_day(self):
+        import database_backup
+        import shutil
+        from datetime import timezone, timedelta
+        candidate=os.path.join(os.environ.get('TEMP',''),'takasbot-pgdump','bin','pg_dump.exe') if os.name=='nt' else shutil.which('pg_dump')
+        if not candidate or not os.path.exists(candidate):self.skipTest('PostgreSQL backup tools unavailable')
+        async with self.pool.acquire() as conn:
+            await conn.execute('UPDATE backup_state SET topic_id=123,last_success_date=NULL,last_success_at=NULL,last_error=NULL,lease_token=NULL,lease_until=NULL WHERE singleton')
+        env=os.environ.copy(); env.update(PGHOST='127.0.0.1',PGPORT=str(parsed.port or 5432),PGUSER=parsed.username or 'takastest',PGPASSWORD=parsed.password or '',PGDATABASE='takasbot_test',PGSSLMODE='disable')
+        bot=SimpleNamespace(send_document=AsyncMock(),create_forum_topic=AsyncMock())
+        now=datetime(2026,12,13,0,0,tzinfo=timezone(timedelta(hours=3)))
+        with patch.dict(os.environ,{'PG_DUMP_PATH':candidate}), patch.object(database_backup,'pg_environment',return_value=env), patch('config.CONTENT_GROUP_ID',-100123):
+            self.assertTrue(await database_backup.backup_once(bot,self.pool,now))
+            self.assertFalse(await database_backup.backup_once(bot,self.pool,now))
+        bot.send_document.assert_awaited_once()
+        async with self.pool.acquire() as conn:
+            self.assertEqual(str(await conn.fetchval('SELECT last_success_date FROM backup_state WHERE singleton')),'2026-12-13')
+
     async def test_fsm_state_survives_storage_reconstruction(self):
         key = StorageKey(bot_id=1, chat_id=2, user_id=3)
         first = PostgresStorage(self.pool)

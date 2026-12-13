@@ -47,16 +47,16 @@ def get_main_menu(user_id: int = 0, bot_username: str = ""):
     # 2. Satır: VIP İçerik Al
     builder.row(InlineKeyboardButton(text="👑 VIP İçerik Al", callback_data="menu_vip_download"))
     
-    # 3. Satır: Günlük Ödül / Şans Çarkı
+    # Profil ve ödüller ayrıntılı ekranlarda gösterilir.
     builder.row(
-        InlineKeyboardButton(text="🎁 Günlük Ödül", callback_data="menu_daily_claim"),
-        InlineKeyboardButton(text="🎰 Şans Çarkı", callback_data="menu_wheel")
+        InlineKeyboardButton(text="👤 Profilim", callback_data="menu_profile"),
+        InlineKeyboardButton(text="🛍 Market", callback_data="store_main")
     )
     
     # 4. Satır: Mağaza / Referans
     builder.row(
-        InlineKeyboardButton(text="💳 Mağaza", callback_data="store_main"),
-        InlineKeyboardButton(text="👥 Referans", callback_data="menu_ref")
+        InlineKeyboardButton(text="🎁 Ödüller", callback_data="menu_rewards"),
+        InlineKeyboardButton(text="👥 Davet Et", callback_data="menu_ref")
     )
     
     # 5. Satır: Destek (Bizimle İletişime Geç)

@@ -47,8 +47,10 @@ def owner(call):
 async def manage_home(call: CallbackQuery, state: FSMContext):
     if not owner(call): return await call.answer('Bu panel yalnızca kurucu içindir.', show_alert=True)
     await state.clear()
-    rows = [[('👤 Kullanıcı ve haklar','am_users')], [('💰 Market ve fiyatlar','am_shop')],
-            [('🎟 Kuponlar','am_coupons')], [('⚙️ Sistem ve limitler','am_system')], [('📜 Son yönetici işlemleri','am_audit')],
+    rows = [[('🚨 Şikâyetler','ins_reports'), ('🩺 Sistem Durumu','ins_health')],
+            [('⚙️ Kuyruk ve Hatalar','ins_queue'), ('📊 Kategoriler','ins_categories')],
+            [('👥 Yetkili Yönetimi','ins_roles')], [('👤 Kullanıcı ve haklar','am_users')], [('💰 Market ve fiyatlar','am_shop')],
+            [('🎟 Kuponlar','am_coupons')], [('⚙️ Sistem ve limitler','am_system')], [('📜 Yetkili işlemleri','ins_audit')],
             [('📢 Duyuru gönder','am_action_announce')], [('🔙 Panele dön','admin_dashboard')]]
     await call.message.edit_text('🛠 <b>Yönetim Merkezi</b>\n\nBir bölüm seçin:', reply_markup=keyboard(rows), parse_mode='HTML')
     await call.answer()
@@ -81,6 +83,7 @@ async def manage_section(call: CallbackQuery, db: Pool, state: FSMContext):
         title = f"⚙️ <b>Sistem</b>\n\nZorunlu katılım: {'Açık' if enabled else 'Kapalı'}\nNormal yükleme: {normal}/gün\nVIP günlük ortak hak: {vip_limit}"
     rows = [[(ACTIONS[key][0],f'am_action_{key}')] for key in keys]
     if name == 'system': rows.append([('🔄 Zorunlu katılımı aç/kapat','am_force_toggle')])
+    if name == 'system': rows.append([('🗄 Yedek Durumu','ins_backup')])
     rows.append([('🔙 Yönetim Merkezi','am_home')])
     await call.message.edit_text(title, reply_markup=keyboard(rows), parse_mode='HTML')
     await call.answer()

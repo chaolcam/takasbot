@@ -2,6 +2,12 @@
 
 Bu dosya yerel test ve dağıtım hazırlığı içindir. Hazırlanması canlı botu değiştirmez.
 
+## Güncel değişiklikler için kontrol
+
+- Yeni yedek görevi için Render üzerinde uyumlu `pg_dump` ve `pg_restore` varlığı doğrulanmalıdır; eksikse otomatik yedek çalışmaz. Yedek dosyasının listelenmesi, ayrı bir veritabanına geri yükleme testinin yerine geçmez.
+- Beş şikâyetle otomatik durdurma kaldırılmıştır. Hassas şikâyette geçici durdurma devam eder. Önceki bölümlerdeki beş şikâyet testine ilişkin ifadeler tarihsel test bilgisi olarak değerlendirilmelidir.
+- Yedek Telegram havuz grubuna gönderilir ve o gruba erişenlerin indirebileceği veritabanı bilgilerini içerir. Telegram medya dosyaları PostgreSQL yedeğinin içinde değildir.
+
 ## Doğrulananlar
 
 - Ayrı bir yerel PostgreSQL 16 veritabanında eski şemadan örnek geçiş ve mevcut verilerin korunması test edildi. Kullanıcı başına eşzamanlı indirme, yinelenen ödeme/yükleme, beş farklı şikâyet, kuyruk kiralama/kurtarma, oturum verisi ve bot başlangıç/kapanış test edildi.
@@ -11,7 +17,7 @@ Bu dosya yerel test ve dağıtım hazırlığı içindir. Hazırlanması canlı 
 
 ## Canlıya almadan önce açık kalanlar
 
-- Ayrı bir Telegram test botu ve özel test gruplarıyla yükleme, indirme, beş şikâyet sonrası gizleme, geri açma, kalıcı silme, kuyruğun yeniden başlatılması ve yöneticinin bildirimlerini uçtan uca deneyin. Gerçek veya test Stars ödemesinde ödeme kaydı ve uzlaştırmayı ayrıca doğrulayın.
+- Ayrı bir Telegram test botu ve özel test gruplarıyla yükleme, indirme, şikâyet kararları, pasife alma ve geri açma, kuyruğun yeniden başlatılması ve yöneticinin bildirimlerini uçtan uca deneyin. Gerçek veya test Stars ödemesinde ödeme kaydı ve uzlaştırmayı ayrıca doğrulayın.
 - Canlı PostgreSQL'in geri yüklenebilir bir yedeğini ve Render'da mevcut sürüme dönüş yolunu doğrulayın. Şema güncellemeleri ilk başlangıçta uygulanır; eski ödemelere otomatik hak eklenmez.
 - Güncel ve gizli Render API anahtarı kullanın; sohbet içinde paylaşılmış eski anahtarın iptal edildiğini doğrulayın. Token veya veritabanı adresini loglara ve Git'e koymayın.
 - Botu bir örnek olarak çalıştırın: FSM verisi kalıcı olsa da kullanıcı olayları ve medya eşzamanlılık kilitleri örnekler arasında paylaşılmaz.

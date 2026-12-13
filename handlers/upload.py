@@ -288,16 +288,19 @@ async def finish_upload(call: CallbackQuery, state: FSMContext, db: Pool):
     async with db.acquire() as conn:
         await conn.execute('INSERT INTO closed_upload_sessions (session_id) VALUES ($1) ON CONFLICT DO NOTHING', session)
     await cancel_progress(session)
-    text = (f"✅ Yükleme tamamlandı: {row['uploaded']} içerik.\n"
-            f"Tekrar/engellenmiş: {row['duplicate']} | Limit: {row['limited']} | Hesap engeli: {row['banned']} | Hata: {row['failed']}\n"
-            f"Kazanılan: {row['photos']} fotoğraf, {row['videos']} video jetonu.")
+    text = (f"✅ <b>Yükleme tamamlandı</b>\n\n"
+            f"📁 Alınan: <b>{row['uploaded'] + row['duplicate'] + row['limited'] + row['banned'] + row['failed']}</b>\n"
+            f"✅ Eklenen: <b>{row['uploaded']}</b>\n🔁 Tekrar/engellenmiş: <b>{row['duplicate']}</b>\n"
+            f"⛔ Limit/hesap: <b>{row['limited'] + row['banned']}</b>\n❌ İşlenemeyen: <b>{row['failed']}</b>\n\n"
+            f"🎁 Kazanılan: {row['photos']} fotoğraf, {row['videos']} video jetonu.")
     await state.clear()
     try:
         await call.message.edit_text(text)
     except Exception:
         await call.message.answer(text)
     bot_info = await call.bot.get_me()
-    profile = await get_profile_text(call.from_user.id, db, call.bot)
+    from utils import get_home_text
+    profile = await get_home_text(call.from_user.id, db)
     await call.message.answer(profile, reply_markup=get_main_menu(call.from_user.id, bot_info.username), parse_mode='HTML')
     await call.answer()
 

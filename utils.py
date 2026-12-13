@@ -2,6 +2,17 @@ import config
 from asyncpg import Pool
 from aiogram import Bot
 
+async def get_home_text(user_id: int, db: Pool) -> str:
+    async with db.acquire() as conn:
+        user = await conn.fetchrow('SELECT nsfw_photo_tokens,nsfw_video_tokens,points_balance,vip_until FROM users WHERE user_id=$1', user_id)
+    if not user:
+        return 'Lütfen önce /start komutunu kullanarak kayıt olun.'
+    from datetime import datetime
+    vip = 'Aktif' if user['vip_until'] and user['vip_until'] > datetime.now() else 'Yok'
+    return (f"👋 <b>Hoş geldin!</b>\n\n🖼 Fotoğraf: <b>{user['nsfw_photo_tokens'] or 0}</b> · "
+            f"🎬 Video: <b>{user['nsfw_video_tokens'] or 0}</b>\n"
+            f"👑 VIP: <b>{vip}</b> · 💎 Puan: <b>{user['points_balance'] or 0}</b>\n\n👇 Ne yapmak istersin?")
+
 async def get_profile_text(user_id: int, db: Pool, bot: Bot) -> str:
     async with db.acquire() as conn:
         user = await conn.fetchrow('SELECT nsfw_photo_tokens, nsfw_video_tokens, warnings, trust_score, vip_until, vip_pulls_today, last_vip_pull_date, referral_count, uploads_today, last_upload_date, free_pulls_today, last_free_pull_date, vip_started_at, last_vip_pull_day, last_free_pull_day, daily_streak, extra_wheel_spins, points_balance, upload_limit_override, vip_daily_bonus FROM users WHERE user_id = $1', user_id)

@@ -136,8 +136,12 @@ async def process_support_message(message: Message, state: FSMContext, db: Pool)
 async def admin_reply_to_ticket(message: Message, db: Pool):
     if not message.message_thread_id:
         return
-    if not message.from_user or not await is_mod_or_owner(message, db):
+    if not message.from_user:
         return
+    if message.from_user.id != config.ADMIN_ID:
+        async with db.acquire() as conn:
+            permitted = await conn.fetchval('SELECT COALESCE(is_mod,FALSE) OR COALESCE(is_support,FALSE) FROM users WHERE user_id=$1',message.from_user.id)
+        if not permitted:return
 
     # If the admin wants to close the ticket
     if message.text and message.text.strip().lower() == "/kapat":
@@ -224,7 +228,7 @@ async def decide_takedown(call: CallbackQuery, db: Pool):
         return await call.answer("Bu işlem yalnızca yönetici kanalında yapılabilir.", show_alert=True)
     if call.from_user.id != config.ADMIN_ID:
         async with db.acquire() as conn:
-            is_mod = await conn.fetchval('SELECT is_mod FROM users WHERE user_id = $1', call.from_user.id)
+            is_mod = await conn.fetchval('SELECT COALESCE(is_mod,FALSE) OR COALESCE(is_support,FALSE) FROM users WHERE user_id = $1', call.from_user.id)
         if not is_mod:
             return await call.answer("Bu işlem yalnızca yetkililer içindir.", show_alert=True)
     parts = call.data.split('_')
@@ -246,6 +250,31 @@ async def decide_takedown(call: CallbackQuery, db: Pool):
             await enqueue(conn, f'takedown-notice:{request_id}:{status}', 'user_notice', {
                 'user_id': row['user_id'], 'text': f'#{request_id} numaralı içerik kaldırma talebiniz {labels[status]}. Ayrıntı için destekle iletişime geçebilirsiniz.'})
     await call.answer("Talep durumu kaydedildi.")
+
+@router.callback_query(F.data.startswith('takedownhide_'))
+async def takedown_hide(call: CallbackQuery, db: Pool):
+    if call.from_user.id != config.ADMIN_ID or not call.message or call.message.chat.id != config.LOG_CHANNEL_ID:
+        return await call.answer('Bu işlem yalnızca bot sahibine açıktır.',show_alert=True)
+    parts=call.data.split('_')
+    if len(parts)!=3 or not parts[1].isdigit() or not parts[2].isdigit():
+        return await call.answer('Geçersiz işlem.',show_alert=True)
+    request_id, message_id = int(parts[1]),int(parts[2])
+    import re
+    async with db.acquire() as conn:
+        async with conn.transaction():
+            request=await conn.fetchrow('SELECT details FROM takedown_requests WHERE id=$1 FOR UPDATE',request_id)
+            media=await conn.fetchrow('SELECT uploader_id FROM media_hashes WHERE message_id=$1 FOR UPDATE',message_id)
+            chat=str(config.CONTENT_GROUP_ID)
+            match=re.search(r'https?://t\.me/c/(\d+)/(\d+)(?:/(\d+))?',request['details']) if request else None
+            if not media or not match or not chat.startswith('-100') or match.group(1)!=chat[4:] or int(match.group(3) or match.group(2))!=message_id:
+                return await call.answer('İçerik eşleşmesi doğrulanamadı.',show_alert=True)
+            await conn.execute('UPDATE media_hashes SET is_available=FALSE WHERE message_id=$1',message_id)
+            await conn.execute("""INSERT INTO report_cases(message_id,uploader_id,status,manual_hidden,last_action,decided_by,decided_at)
+                VALUES($1,$2,'hidden',TRUE,'hide',$3,NOW()) ON CONFLICT(message_id) DO UPDATE SET status='hidden',manual_hidden=TRUE,last_action='hide',decided_by=$3,decided_at=NOW()""",message_id,media['uploader_id'],call.from_user.id)
+            await conn.execute("INSERT INTO admin_audit(admin_id,action,target,details) VALUES($1,'takedown_hide',$2,$3)",call.from_user.id,str(message_id),f'talep {request_id}')
+            await enqueue(conn,f'report:{message_id}','report_card',{'message_id':message_id})
+            await enqueue(conn,f'takedown:{request_id}','takedown_card',{'request_id':request_id})
+    await call.answer('Gönderim durduruldu. Talebi ayrıca sonuçlandırabilirsiniz.',show_alert=True)
 
 @router.message(F.chat.type == "private")
 async def handle_user_reply_to_ticket(message: Message, state: FSMContext, db: Pool):

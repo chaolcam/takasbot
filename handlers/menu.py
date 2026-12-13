@@ -9,7 +9,7 @@ import asyncio
 import logging
 
 from keyboards.inline import get_main_menu, get_ref_menu, get_wheel_menu
-from utils import get_profile_text
+from utils import get_profile_text, get_home_text
 
 logger = logging.getLogger(__name__)
 
@@ -27,7 +27,7 @@ async def back_to_main(call: CallbackQuery, state: FSMContext, db: Pool):
     await state.clear()
     from handlers.upload import user_upload_stats
     user_upload_stats.pop(call.from_user.id, None)
-    info_text = await get_profile_text(call.from_user.id, db, call.bot)
+    info_text = await get_home_text(call.from_user.id, db)
     bot_info = await call.bot.get_me()
 
     try:
@@ -38,6 +38,40 @@ async def back_to_main(call: CallbackQuery, state: FSMContext, db: Pool):
         )
     except TelegramBadRequest:
         pass
+    await call.answer()
+
+@router.callback_query(F.data.in_({'menu_profile', 'menu_rewards'}))
+async def profile_or_rewards(call: CallbackQuery, db: Pool):
+    from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
+    if call.data == 'menu_profile':
+        text = await get_profile_text(call.from_user.id, db, call.bot)
+        rows = [[('👑 VIP Haklarım', 'menu_profile_vip'), ('💎 Puanlarım', 'menu_profile_points')],
+                [('📋 İşlemlerim', 'menu_profile_history')], [('🔙 Ana Menü', 'menu_main')]]
+    else:
+        text = '🎁 <b>Ödüller</b>\n\nGünlük ödülünü alabilir veya çarkı çevirebilirsin.'
+        rows = [[('🎁 Günlük Ödül', 'menu_daily_claim')], [('🎰 Şans Çarkı', 'menu_wheel')], [('🔙 Ana Menü', 'menu_main')]]
+    await call.message.edit_text(text, reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=t,callback_data=c) for t,c in row] for row in rows]), parse_mode='HTML')
+    await call.answer()
+
+@router.callback_query(F.data.in_({'menu_profile_vip', 'menu_profile_points', 'menu_profile_history'}))
+async def profile_detail(call: CallbackQuery, db: Pool):
+    from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
+    if call.data == 'menu_profile_vip':
+        text = await get_profile_text(call.from_user.id, db, call.bot)
+    elif call.data == 'menu_profile_points':
+        async with db.acquire() as conn:
+            r = await conn.fetchrow('SELECT points_balance,total_stars_spent FROM users WHERE user_id=$1', call.from_user.id)
+        spent = max(0, r['total_stars_spent'] or 0)
+        text = f"💎 <b>Puanların</b>\n\nPuan: <b>{r['points_balance'] or 0}</b>\nKayıtlı harcama: <b>{spent} ⭐</b>\nSonraki 50 puan için: <b>{100 - spent % 100} ⭐</b>"
+    else:
+        from html import escape
+        async with db.acquire() as conn:
+            rows = await conn.fetch('SELECT action_type,amount,description FROM transaction_logs WHERE user_id=$1 ORDER BY id DESC LIMIT 10', call.from_user.id)
+        lines = [f"• {escape(str(x['description'] or x['action_type']))} ({x['amount']})" for x in rows]
+        text = '📋 <b>Son kayıtlı işlemlerin</b>\n\n' + ('\n'.join(lines) if lines else 'Kayıtlı işlem bulunamadı.') + '\n\n<i>Yalnızca mevcut kayıtlar gösterilir; bazı eski işlemler eksik olabilir.</i>'
+    buttons = [[InlineKeyboardButton(text='🔙 Profilim',callback_data='menu_profile')]]
+    if call.data == 'menu_profile_points': buttons.insert(0,[InlineKeyboardButton(text='🎁 Puan Marketi',callback_data='store_points')])
+    await call.message.edit_text(text,reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons),parse_mode='HTML')
     await call.answer()
 
 @router.callback_query(F.data == "menu_ref")

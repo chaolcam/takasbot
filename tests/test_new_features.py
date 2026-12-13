@@ -1,0 +1,40 @@
+import os
+import unittest
+from datetime import datetime, timezone, timedelta
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+
+import database_backup
+from admin_insights import role_apply, retry
+from keyboards.inline import get_main_menu
+from tests.test_critical import Pool, Context
+
+
+class FeatureTests(unittest.IsolatedAsyncioTestCase):
+    def test_menu_uses_sections(self):
+        markup=get_main_menu(123)
+        callbacks={b.callback_data for row in markup.inline_keyboard for b in row}
+        self.assertTrue({'menu_profile','menu_rewards','store_main','menu_upload','menu_download'} <= callbacks)
+        self.assertNotIn('menu_daily_claim',callbacks)
+
+    def test_backup_timezone_and_database_credentials_are_not_arguments(self):
+        env=database_backup.pg_environment('postgresql://user:secret@localhost:5432/takasbot_test')
+        self.assertEqual(env['PGPASSWORD'],'secret')
+        self.assertEqual(env['PGHOST'],'localhost')
+        instant=datetime(2026,12,12,21,0,tzinfo=timezone.utc)
+        self.assertEqual(instant.astimezone(database_backup.ISTANBUL).date().isoformat(),'2026-12-13')
+
+    async def test_failed_blocked_notice_does_not_requeue(self):
+        conn=SimpleNamespace(fetchrow=AsyncMock(return_value={'kind':'user_notice','last_error':'bot was blocked by the user'}),execute=AsyncMock())
+        call=SimpleNamespace(from_user=SimpleNamespace(id=999),message=SimpleNamespace(chat=SimpleNamespace(type='private')),data='insretry_123',answer=AsyncMock())
+        with patch('config.ADMIN_ID',999):
+            await retry(call,Pool(conn))
+        conn.execute.assert_not_awaited()
+
+    async def test_role_change_rejects_non_owner(self):
+        message=SimpleNamespace(from_user=SimpleNamespace(id=123),text='456 mod ekle',answer=AsyncMock())
+        state=SimpleNamespace(clear=AsyncMock())
+        conn=SimpleNamespace(transaction=lambda:Context(None),fetchval=AsyncMock(),execute=AsyncMock())
+        with patch('config.ADMIN_ID',999):
+            await role_apply(message,state,Pool(conn))
+        conn.fetchval.assert_not_awaited()

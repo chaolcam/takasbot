@@ -72,6 +72,7 @@ async def init_db(pool):
         await conn.execute('INSERT INTO payment_reconciliation (singleton) VALUES (TRUE) ON CONFLICT DO NOTHING')
 
         await conn.execute('ALTER TABLE media_hashes ADD COLUMN IF NOT EXISTS is_available BOOLEAN NOT NULL DEFAULT TRUE')
+        await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS is_support BOOLEAN NOT NULL DEFAULT FALSE')
         await conn.execute('''
             CREATE TABLE IF NOT EXISTS report_cases (
                 message_id BIGINT PRIMARY KEY,
@@ -157,6 +158,13 @@ async def init_db(pool):
         await conn.execute('ALTER TABLE background_jobs ADD COLUMN IF NOT EXISTS lease_token TEXT')
         await conn.execute('ALTER TABLE background_jobs ADD COLUMN IF NOT EXISTS result JSONB')
         await conn.execute('ALTER TABLE background_jobs ADD COLUMN IF NOT EXISTS priority SMALLINT NOT NULL DEFAULT 4')
+        await conn.execute('''CREATE TABLE IF NOT EXISTS backup_state (
+            singleton BOOLEAN PRIMARY KEY DEFAULT TRUE CHECK (singleton), topic_id BIGINT,
+            last_success_date DATE, last_success_at TIMESTAMPTZ, last_error TEXT,
+            lease_token TEXT, lease_until TIMESTAMPTZ
+        )''')
+        await conn.execute('ALTER TABLE backup_state ADD COLUMN IF NOT EXISTS client_status TEXT')
+        await conn.execute('INSERT INTO backup_state(singleton) VALUES(TRUE) ON CONFLICT DO NOTHING')
         await conn.execute('''
             CREATE TABLE IF NOT EXISTS upload_receipts (
                 job_key TEXT PRIMARY KEY,

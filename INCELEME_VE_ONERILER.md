@@ -1,6 +1,6 @@
 # İnceleme ve öneri taslağı
 
-Bu belge kaynak kodu incelemesine dayanır. Canlı PostgreSQL kayıtları, Telegram mesajları ve Render dağıtımı kontrol edilmemiştir. Bu öneriler uygulanmış özellikler değildir.
+Bu belge ilk incelemenin tarihsel kaydıdır; aşağıdaki bulgular incelendiği andaki durumdur ve güncel sistemi tarif etmez. Güncel davranış ve kurulum için README'ye, yayın doğrulaması için CANLIYA_GECIS.md dosyasına bakın. Önceki sürümler Render'a dağıtıldı; son yerel değişikliklerin yayın ve yedek aracı doğrulaması ayrıca yapılmalıdır.
 
 ## Şikâyet ve silme
 
@@ -35,4 +35,4 @@ Kullanıcının önerisi: normal üyelere günde 100 yükleme, VIP için günlü
 
 ## Yerel uygulama durumu
 
-Planın uygulaması yerel çalışma ağacında hazırlanıyor. Şikâyet kayıtları ve karantina, işlem kuyruğu, normal/VIP yükleme sınırları, kalıcı FSM verisi, promosyon/günlük ödül/çark yarışları ve ödeme uzlaştırma kodu eklendi. Bu belge başlangıçtaki incelemenin kaydıdır; yukarıdaki "uygulanmadı" ifadeleri inceleme tarihindeki durumu anlatır. Güncel kurulum ve sınırlamalar için README'ye bakın. Ayrı yerel PostgreSQL ile kritik akışlar test edilmiştir. Gerçek Telegram ve Render üzerinde doğrulama yapılmamıştır; canlıya aktarılmamıştır.
+Şikâyet, işlem kuyruğu, yükleme sınırları, kalıcı FSM ve ödeme uzlaştırma çalışmaları önceki sürümlerde uygulandı ve Render'a dağıtıldı. Beş şikâyetle otomatik durdurma daha sonra kaldırıldı; hassas şikâyetlerde tek şikâyetle geçici durdurma sürüyor. Güncel yerel iyileştirmelerin canlı durumu bu belgenin tarihsel önerilerinden çıkarılamaz.

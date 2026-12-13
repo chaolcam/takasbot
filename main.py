@@ -30,9 +30,11 @@ from handlers import (
 import database
 from points_market import router as points_router
 from admin_panel import router as controls_router
+from admin_insights import router as insights_router
 from background_jobs import run_worker
 from fsm_storage import PostgresStorage
 from payment_reconciliation import run_payment_reconciliation
+from database_backup import run_backup_worker
 from middlewares import (
     ForceSubMiddleware, 
     CallbackAntiFloodMiddleware, 
@@ -231,6 +233,7 @@ async def main():
 
     # Router'ları (işleyicileri) dahil et
     dp.include_router(controls_router)
+    dp.include_router(insights_router)
     dp.include_router(admin_router)
     dp.include_router(user_router)
     dp.include_router(points_router)
@@ -249,6 +252,7 @@ async def main():
     winback_task = asyncio.create_task(run_winback_worker(bot, db_pool))
     background_task = asyncio.create_task(run_worker(bot, db_pool))
     payment_task = asyncio.create_task(run_payment_reconciliation(bot, db_pool))
+    backup_task = asyncio.create_task(run_backup_worker(bot, db_pool))
     
     try:
         # Telegram API geçici sunucu hatalarına (Bad Gateway vb.) karşı güvenli webhook silme döngüsü
@@ -284,7 +288,8 @@ async def main():
         winback_task.cancel()
         background_task.cancel()
         payment_task.cancel()
-        await asyncio.gather(winback_task, background_task, payment_task, return_exceptions=True)
+        backup_task.cancel()
+        await asyncio.gather(winback_task, background_task, payment_task, backup_task, return_exceptions=True)
         await db_pool.close()
         await bot.session.close()
 
