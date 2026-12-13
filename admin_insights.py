@@ -34,6 +34,20 @@ def report_label(action):
     return labels.get(action,'İnceleme bekliyor' if not action else action)
 
 
+def report_details(row):
+    reasons={'cat':'Yanlış kategori','spam':'Spam/kalitesiz','pedo':'İstismar'}
+    pending = ', '.join(reasons.get(x,x) for x in (row['pending_reasons'] or [])) or 'Yok'
+    status={'open':'Yayında','hidden':'Pasif','restored':'Yayında','deleted':'Silinmiş'}.get(row['status'],row['status'])
+    actor=f" · Yetkili: <code>{row['decided_by']}</code>" if row['decided_by'] else ''
+    return (f"• <code>{row['message_id']}</code> · {escape(row['category'] or '-')}\n"
+            f"  Sebep: {escape(pending)} · Durum: {escape(status)}\n"
+            f"  Karar: {escape(report_label(row['last_action']))}{actor}")
+
+
+REPORT_COLUMNS = """c.message_id,c.card_message_id,c.status,c.last_action,c.decided_by,m.category,
+    ARRAY(SELECT DISTINCT r.reason FROM media_reports r WHERE r.message_id=c.message_id ORDER BY r.reason) pending_reasons"""
+
+
 @router.callback_query(F.data.startswith('insq_'))
 async def queue_page(call: CallbackQuery, db):
     if not owner(call):return await call.answer('Yetkiniz yok.',show_alert=True)
@@ -285,14 +299,14 @@ async def report_filter(call: CallbackQuery, db):
     }
     if mode not in queries:return await call.answer('Geçersiz filtre.',show_alert=True)
     async with db.acquire() as conn:
-        records=await conn.fetch(f"SELECT c.message_id,c.card_message_id,c.status,c.last_action FROM report_cases c WHERE {queries[mode]} ORDER BY c.updated_at DESC,c.message_id DESC LIMIT 11 OFFSET $1",page*10)
+        records=await conn.fetch(f"SELECT {REPORT_COLUMNS} FROM report_cases c LEFT JOIN media_hashes m ON m.message_id=c.message_id WHERE {queries[mode]} ORDER BY c.updated_at DESC,c.message_id DESC LIMIT 11 OFFSET $1",page*10)
     await show_report_results(call,records,mode,page)
 
 
 async def show_report_results(call, records, mode=None, page=0):
     more=len(records)>10
     records=records[:10]
-    text='🚨 <b>Şikâyet Sonuçları</b>\n\n' + ('\n'.join(f"• <code>{r['message_id']}</code> · {escape(report_label(r['last_action']))}" for r in records) or 'Kayıt bulunamadı.')
+    text='🚨 <b>Şikâyet Sonuçları</b>\n\n' + ('\n\n'.join(report_details(r) for r in records) or 'Kayıt bulunamadı.')
     rows=[]; chat=str(config.LOG_CHANNEL_ID)
     if chat.startswith('-100') and chat[4:].isdigit():
         rows += [[{'text':f"📄 #{r['message_id']} kartı",'url':f"https://t.me/c/{chat[4:]}/{r['card_message_id']}"}] for r in records[:15] if r['card_message_id']]
@@ -319,9 +333,9 @@ async def report_search_input(message: Message, state: FSMContext, db):
     value=(message.text or '').strip()
     if not value.isdigit():return await message.answer('Lütfen sayısal bir ID yazın.')
     async with db.acquire() as conn:
-        rows=await conn.fetch('SELECT message_id,card_message_id,status,last_action FROM report_cases WHERE message_id=$1 OR uploader_id=$1 ORDER BY updated_at DESC LIMIT 20',int(value))
+        rows=await conn.fetch(f'SELECT {REPORT_COLUMNS} FROM report_cases c LEFT JOIN media_hashes m ON m.message_id=c.message_id WHERE c.message_id=$1 OR c.uploader_id=$1 ORDER BY c.updated_at DESC LIMIT 20',int(value))
     await state.clear()
-    text='🚨 <b>Arama Sonuçları</b>\n\n'+ ('\n'.join(f"• <code>{r['message_id']}</code> · {escape(report_label(r['last_action']))}" for r in rows) or 'Kayıt bulunamadı.')
+    text='🚨 <b>Arama Sonuçları</b>\n\n'+ ('\n\n'.join(report_details(r) for r in rows) or 'Kayıt bulunamadı.')
     controls=[]; chat=str(config.LOG_CHANNEL_ID)
     if chat.startswith('-100') and chat[4:].isdigit():
         controls += [[{'text':f"📄 #{r['message_id']} kartı",'url':f"https://t.me/c/{chat[4:]}/{r['card_message_id']}"}] for r in rows[:15] if r['card_message_id']]

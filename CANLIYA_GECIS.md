@@ -29,3 +29,9 @@ Bu dosya yerel test ve dağıtım hazırlığı içindir. Hazırlanması canlı 
 ## Geçişten sonra
 
 `/health` yalnız HTTP, `/ready` HTTP ve veritabanı bağlantısı sağlar; Telegram polling ve gerçek gönderimi tek başına doğrulamaz. Yöneticinin `/kuyruk_durum` ve `/kuyruk_hatalar` komutlarını, Render loglarını ve örnek kullanıcı akışını izlemesi gerekir. Gerektiğinde kodu önceki sürüme döndürün; yeni tabloları veya ödeme/işlem kayıtlarını silmeden önce yedekten dönüş ve veri uzlaştırması planlayın.
+
+### Dış izleme — 13 Aralık 2026
+
+Mevcut UptimeRobot HTTP monitörü `https://gagaragogo-userbot-prde.onrender.com/monitor` adresine bağlandı. Kontrol aralığı 300 saniye; bir e-posta bildirim alıcısı bağlı. API'de adres, UP durumu ve güncel yanıt süresi ölçümleri doğrulandı. Gerçek kesinti bildiriminin e-postaya ulaştığı ayrıca doğrulanmadı.
+
+`/monitor`, veritabanı bağlantısı ile aynı süreçteki son başarılı Telegram `getUpdates` ve kuyruk döngüsü faaliyetini kontrol eder; 120 saniyeyi aşan faaliyet eksikliği veya son polling hatası 503 üretir. Gerçek kullanıcıya medya teslimini tek başına doğrulamaz. API anahtarlarını bu belgeye veya Git'e eklemeyin.

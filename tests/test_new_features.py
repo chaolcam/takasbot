@@ -30,6 +30,14 @@ class FeatureTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(archive_message_id('Mesaj ID: 67',-100123),67)
         self.assertIsNone(archive_message_id('https://t.me/c/999/67',-100123))
 
+    def test_report_results_show_reason_status_and_deciding_moderator(self):
+        from admin_insights import report_details
+        row={'message_id':123,'category':'Test','pending_reasons':['spam'],'status':'hidden',
+             'last_action':'approved_spam','decided_by':456}
+        text=report_details(row)
+        for value in ('Spam/kalitesiz','Pasif','Spam onaylandı','456'):
+            self.assertIn(value,text)
+
     async def test_failed_blocked_notice_does_not_requeue(self):
         conn=SimpleNamespace(fetchrow=AsyncMock(return_value={'kind':'user_notice','last_error':'bot was blocked by the user'}),execute=AsyncMock())
         call=SimpleNamespace(from_user=SimpleNamespace(id=999),message=SimpleNamespace(chat=SimpleNamespace(type='private')),data='insretry_123',answer=AsyncMock())
