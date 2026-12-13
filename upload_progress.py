@@ -20,6 +20,7 @@ async def refresh_progress(bot, pool, payload):
             COUNT(*) FILTER (WHERE status='failed') AS failed,
             COUNT(*) FILTER (WHERE result->>'status'='uploaded') AS uploaded,
             COUNT(*) FILTER (WHERE result->>'status'='duplicate') AS duplicates,
+            COUNT(*) FILTER (WHERE result->>'status'='blocked') AS blocked,
             COUNT(*) FILTER (WHERE result->>'status' IN ('limit','banned')) AS rejected
             FROM background_jobs WHERE kind='upload' AND payload->>'session'=$1
               AND payload->>'user_id'=$2''', session, str(payload['user_id']))
@@ -27,7 +28,8 @@ async def refresh_progress(bot, pool, payload):
             f"📦 Toplam: <b>{row['total']}</b>\n"
             f"⏳ Sırada: <b>{row['waiting']}</b>\n"
             f"✅ Eklenen: <b>{row['uploaded']}</b>\n"
-            f"🔁 Tekrar / engellenmiş: <b>{row['duplicates']}</b>\n"
+            f"🔁 Tekrar: <b>{row['duplicates']}</b>\n"
+            f"⛔ Engellenmiş: <b>{row['blocked']}</b>\n"
             f"⛔ Limit / hesap engeli: <b>{row['rejected']}</b>\n"
             f"⚠️ Hatalı: <b>{row['failed']}</b>\n\n"
             "Gönderiminiz bittiyse aşağıdaki butondan sonucu alabilirsiniz.")

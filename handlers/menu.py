@@ -36,8 +36,9 @@ async def back_to_main(call: CallbackQuery, state: FSMContext, db: Pool):
             reply_markup=get_main_menu(call.from_user.id, bot_info.username),
             parse_mode="HTML"
         )
-    except TelegramBadRequest:
-        pass
+    except TelegramBadRequest as exc:
+        if 'message is not modified' not in str(exc).lower():
+            await call.message.answer(info_text, reply_markup=get_main_menu(call.from_user.id, bot_info.username), parse_mode='HTML')
     await call.answer()
 
 @router.callback_query(F.data.in_({'menu_profile', 'menu_rewards'}))
@@ -167,7 +168,7 @@ async def daily_claim_handler(call: CallbackQuery, db: Pool):
     await call.answer(f"🎉 Günlük ödülün hesabına eklendi! (+{photo_reward} Foto, +{video_reward} Video)", show_alert=True)
 
     bot_info = await call.bot.get_me()
-    info_text = await get_profile_text(user_id, db, call.bot)
+    info_text = await get_home_text(user_id, db)
     claim_msg = (
         f"🎁 <b>GÜNLÜK GİRİŞ ÖDÜLÜ ALINDI!</b>\n\n"
         f"🖼️ +{photo_reward} Fotoğraf Jetonu\n"
@@ -178,8 +179,9 @@ async def daily_claim_handler(call: CallbackQuery, db: Pool):
     )
     try:
         await call.message.edit_text(claim_msg + "\n\n" + info_text, reply_markup=get_main_menu(user_id, bot_info.username), parse_mode="HTML")
-    except Exception:
-        pass
+    except TelegramBadRequest as exc:
+        if 'message is not modified' not in str(exc).lower():
+            await call.message.answer(claim_msg + '\n\n' + info_text, reply_markup=get_main_menu(user_id, bot_info.username), parse_mode='HTML')
 
 # --- ŞANS ÇARKI (SLOT MAKİNESİ / LUCKY WHEEL) ---
 @router.callback_query(F.data == "menu_wheel")

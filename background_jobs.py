@@ -169,7 +169,7 @@ async def update_report_card(bot, pool, message_id):
 
 async def update_takedown_card(bot, pool, request_id):
     from html import escape
-    import re
+    from archive_reference import archive_message_id
     async with pool.acquire() as conn:
         row = await conn.fetchrow('SELECT * FROM takedown_requests WHERE id = $1', request_id)
     if not row:
@@ -186,9 +186,8 @@ async def update_takedown_card(bot, pool, request_id):
          InlineKeyboardButton(text='❌ Kapat', callback_data=f'takedown_closed_{request_id}')],
     ])
     chat = str(config.CONTENT_GROUP_ID)
-    match = re.search(r'https?://t\.me/c/(\d+)/(\d+)(?:/(\d+))?', row['details'])
-    if match and chat.startswith('-100') and match.group(1) == chat[4:]:
-        message_id=int(match.group(3) or match.group(2))
+    message_id = archive_message_id(row['details'], config.CONTENT_GROUP_ID)
+    if message_id and chat.startswith('-100') and chat[4:].isdigit():
         async with pool.acquire() as conn:
             exists = await conn.fetchval('SELECT EXISTS(SELECT 1 FROM media_hashes WHERE message_id=$1)',message_id)
         if exists:

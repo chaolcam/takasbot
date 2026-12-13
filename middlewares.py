@@ -44,7 +44,7 @@ class ActivityTrackingMiddleware(BaseMiddleware):
 
     async def __call__(self, handler, event, data):
         from runtime_health import mark
-        mark('polling')
+        mark('event')
         user_id = None
         if isinstance(event, (Message, CallbackQuery)) and event.from_user:
             user_id = event.from_user.id

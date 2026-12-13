@@ -25,6 +25,15 @@ def owner(call):
     return bool(call.from_user.id == config.ADMIN_ID and call.message and call.message.chat.type == 'private')
 
 
+def report_label(action):
+    labels={'approved_cat':'Kategori onaylandı','rejected_cat':'Kategori reddedildi',
+            'approved_spam':'Spam onaylandı','rejected_spam':'Spam reddedildi',
+            'approved_pedo':'İstismar onaylandı','rejected_pedo':'İstismar reddedildi',
+            'undo':'Karar geri alındı','hide':'Gönderim durduruldu','restore':'Yayına alındı',
+            'auto_pedo':'Hassas şikâyet nedeniyle durduruldu','threshold_removed':'Eski durdurma kaldırıldı'}
+    return labels.get(action,'İnceleme bekliyor' if not action else action)
+
+
 @router.callback_query(F.data.in_({'ins_queue', 'ins_health', 'ins_categories', 'ins_reports', 'ins_audit', 'ins_backup', 'ins_roles'}))
 async def insights(call: CallbackQuery, db, state: FSMContext):
     if not owner(call):
@@ -54,7 +63,7 @@ async def insights(call: CallbackQuery, db, state: FSMContext):
             from runtime_health import snapshot
             health = snapshot()
             text = (f"🩺 <b>Sistem Durumu</b>\n\n🟢 Veritabanı: Bağlı\n"
-                    f"Telegram'dan son işlenen olay: {health['polling']}\nKuyruk çalışanı: {health['worker']}\n"
+                    f"Telegram bağlantısı: {health['polling']}\nSon işlenen olay: {health['event']}\nKuyruk çalışanı: {health['worker']}\n"
                     f"⏳ Bekleyen: {result['pending']} · İşlenen: {result['running']} · Hatalı: {result['failed']}\n"
                     f"Son tamamlanan iş: {result['last_done'] or 'Henüz yok'}\n\n<i>Bu ekran yalnızca bu çalışan örneğin bilgisini gösterir.</i>")
         elif kind == 'categories':
@@ -62,7 +71,7 @@ async def insights(call: CallbackQuery, db, state: FSMContext):
             text = '📊 <b>Kategori İstatistikleri</b>\n\n' + ('\n'.join(f"<b>{escape(r['category'] or '-')}</b> · 📸 {r['photo']} · 🎬 {r['video']} · ⏸ {r['inactive']}" for r in categories) or 'Kayıt yok.')
         elif kind == 'reports':
             report_rows = await conn.fetch("SELECT c.message_id,c.status,c.last_action,c.card_message_id,m.category FROM report_cases c LEFT JOIN media_hashes m ON m.message_id=c.message_id ORDER BY c.updated_at DESC LIMIT 20")
-            text = '🚨 <b>Son Şikâyetler</b>\n\n' + ('\n'.join(f"• <code>{r['message_id']}</code> · {escape(r['category'] or '-')} · {escape(r['status'])} · {escape(r['last_action'] or 'bekliyor')}" for r in report_rows) or 'Şikâyet yok.')
+            text = '🚨 <b>Son Şikâyetler</b>\n\n' + ('\n'.join(f"• <code>{r['message_id']}</code> · {escape(r['category'] or '-')} · {escape(report_label(r['last_action']))}" for r in report_rows) or 'Şikâyet yok.')
             chat=str(config.LOG_CHANNEL_ID)
             if chat.startswith('-100') and chat[4:].isdigit():
                 for r in report_rows[:10]:
@@ -91,9 +100,34 @@ async def insights(call: CallbackQuery, db, state: FSMContext):
             lines += [(r['created_at'].astimezone(ISTANBUL).replace(tzinfo=None),f"{r['actor']} · {escape(r['reason'])} · {'onay' if r['approved'] else 'ret'}") for r in decisions]
             lines.sort(key=lambda x:x[0],reverse=True)
             text = '📜 <b>Yetkili İşlemleri</b>\n\n' + ('\n'.join(f"{when:%d.%m %H:%M} · {line}" for when,line in lines[:15]) or 'Kayıt yok.')
+            rows.append([cb('🔎 Yetkili veya hedef ID ara','insaudit_search')])
     rows.append([cb('🔙 Yönetim Merkezi','am_home')])
     await call.message.edit_text(text,reply_markup=buttons(rows),parse_mode='HTML')
     await call.answer()
+
+
+@router.callback_query(F.data == 'insaudit_search')
+async def audit_search_start(call: CallbackQuery,state: FSMContext):
+    if not owner(call):return await call.answer('Yetkiniz yok.',show_alert=True)
+    await state.set_state(AdminControl.audit_search)
+    await call.message.edit_text('Yetkili veya hedef kullanıcı/içerik ID yazın.',reply_markup=buttons([[cb('🔙 İptal','ins_audit')]]))
+    await call.answer()
+
+
+@router.message(AdminControl.audit_search,F.chat.type == 'private')
+async def audit_search_input(message: Message,state: FSMContext,db):
+    if message.from_user.id != config.ADMIN_ID:return
+    value=(message.text or '').strip()
+    if not value.isdigit():return await message.answer('Lütfen sayısal bir ID yazın.')
+    async with db.acquire() as conn:
+        actions=await conn.fetch('SELECT admin_id,action,target,details,created_at FROM admin_audit WHERE admin_id=$1 OR target=$2 ORDER BY id DESC LIMIT 15',int(value),value)
+        decisions=await conn.fetch('SELECT actor,reason,approved,reversed_at,created_at FROM report_decisions WHERE actor=$1 OR message_id=$1 ORDER BY id DESC LIMIT 15',int(value))
+    from database_backup import ISTANBUL
+    lines=[(r['created_at'],f"{r['admin_id']} · {escape(r['action'])} · {escape(r['target'] or '-')} · {escape((r['details'] or '')[:80])}") for r in actions]
+    lines += [(r['created_at'].astimezone(ISTANBUL).replace(tzinfo=None),f"{r['actor']} · {escape(r['reason'])} · {'geri alındı' if r['reversed_at'] else 'onay' if r['approved'] else 'ret'}") for r in decisions]
+    lines.sort(key=lambda item:item[0],reverse=True)
+    text='📜 <b>Yetkili İşlemleri</b>\n\n'+ ('\n'.join(f"{date:%d.%m %H:%M} · {line}" for date,line in lines[:20]) or 'Kayıt bulunamadı.')
+    await state.clear();await message.answer(text,parse_mode='HTML',reply_markup=buttons([[cb('🔙 Yetkili İşlemleri','ins_audit')]]))
 
 
 @router.callback_query(F.data == 'insrole_change')
@@ -139,7 +173,7 @@ async def report_filter(call: CallbackQuery, db):
 
 
 async def show_report_results(call, records):
-    text='🚨 <b>Şikâyet Sonuçları</b>\n\n' + ('\n'.join(f"• <code>{r['message_id']}</code> · {escape(r['status'])} · {escape(r['last_action'] or 'bekliyor')}" for r in records) or 'Kayıt bulunamadı.')
+    text='🚨 <b>Şikâyet Sonuçları</b>\n\n' + ('\n'.join(f"• <code>{r['message_id']}</code> · {escape(report_label(r['last_action']))}" for r in records) or 'Kayıt bulunamadı.')
     rows=[]; chat=str(config.LOG_CHANNEL_ID)
     if chat.startswith('-100') and chat[4:].isdigit():
         rows += [[{'text':f"📄 #{r['message_id']} kartı",'url':f"https://t.me/c/{chat[4:]}/{r['card_message_id']}"}] for r in records[:15] if r['card_message_id']]
@@ -162,10 +196,14 @@ async def report_search_input(message: Message, state: FSMContext, db):
     value=(message.text or '').strip()
     if not value.isdigit():return await message.answer('Lütfen sayısal bir ID yazın.')
     async with db.acquire() as conn:
-        rows=await conn.fetch('SELECT message_id,status,last_action FROM report_cases WHERE message_id=$1 OR uploader_id=$1 ORDER BY updated_at DESC LIMIT 20',int(value))
+        rows=await conn.fetch('SELECT message_id,card_message_id,status,last_action FROM report_cases WHERE message_id=$1 OR uploader_id=$1 ORDER BY updated_at DESC LIMIT 20',int(value))
     await state.clear()
-    text='🚨 <b>Arama Sonuçları</b>\n\n'+ ('\n'.join(f"• <code>{r['message_id']}</code> · {escape(r['status'])} · {escape(r['last_action'] or 'bekliyor')}" for r in rows) or 'Kayıt bulunamadı.')
-    await message.answer(text,parse_mode='HTML',reply_markup=buttons([[cb('🔙 Şikâyet Merkezi','ins_reports')]]))
+    text='🚨 <b>Arama Sonuçları</b>\n\n'+ ('\n'.join(f"• <code>{r['message_id']}</code> · {escape(report_label(r['last_action']))}" for r in rows) or 'Kayıt bulunamadı.')
+    controls=[]; chat=str(config.LOG_CHANNEL_ID)
+    if chat.startswith('-100') and chat[4:].isdigit():
+        controls += [[{'text':f"📄 #{r['message_id']} kartı",'url':f"https://t.me/c/{chat[4:]}/{r['card_message_id']}"}] for r in rows[:15] if r['card_message_id']]
+    controls.append([cb('🔙 Şikâyet Merkezi','ins_reports')])
+    await message.answer(text,parse_mode='HTML',reply_markup=buttons(controls))
 
 
 @router.callback_query(F.data.startswith('insretry_'))

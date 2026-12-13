@@ -93,7 +93,7 @@ async def get_profile_text(user_id: int, db: Pool, bot: Bot) -> str:
         streak_text = f"🔥 Giriş Serisi: <b>{streak} Gün</b> <i>(Çark hakkına {days_to_spin} gün kaldı)</i>\n"
     
     info_text = (
-        "👤 <b>Profil ve Ana Menü</b>\n\n"
+        "👤 <b>Profilim</b>\n\n"
         f"🆔 ID: <code>{user_id}</code>\n"
         f"👑 VIP Üyelik: {vip_text}\n\n"
         f"🔞 <b>Jetonların:</b>\n"

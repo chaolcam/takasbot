@@ -24,6 +24,12 @@ class FeatureTests(unittest.IsolatedAsyncioTestCase):
         instant=datetime(2026,12,12,21,0,tzinfo=timezone.utc)
         self.assertEqual(instant.astimezone(database_backup.ISTANBUL).date().isoformat(),'2026-12-13')
 
+    def test_archive_reference_validates_chat_and_topic(self):
+        from archive_reference import archive_message_id
+        self.assertEqual(archive_message_id('https://t.me/c/123/45/67',-100123),67)
+        self.assertEqual(archive_message_id('Mesaj ID: 67',-100123),67)
+        self.assertIsNone(archive_message_id('https://t.me/c/999/67',-100123))
+
     async def test_failed_blocked_notice_does_not_requeue(self):
         conn=SimpleNamespace(fetchrow=AsyncMock(return_value={'kind':'user_notice','last_error':'bot was blocked by the user'}),execute=AsyncMock())
         call=SimpleNamespace(from_user=SimpleNamespace(id=999),message=SimpleNamespace(chat=SimpleNamespace(type='private')),data='insretry_123',answer=AsyncMock())
@@ -38,3 +44,15 @@ class FeatureTests(unittest.IsolatedAsyncioTestCase):
         with patch('config.ADMIN_ID',999):
             await role_apply(message,state,Pool(conn))
         conn.fetchval.assert_not_awaited()
+
+    async def test_polling_health_tracks_success_and_failure(self):
+        from aiogram.methods import GetUpdates
+        from runtime_health import PollingHealthMiddleware, snapshot
+        middleware=PollingHealthMiddleware()
+        failed=AsyncMock(side_effect=RuntimeError('offline'))
+        with self.assertRaises(RuntimeError):
+            await middleware(failed,None,GetUpdates())
+        self.assertIn('RuntimeError',snapshot()['polling'])
+        successful=AsyncMock(return_value=[])
+        await middleware(successful,None,GetUpdates())
+        self.assertIn('Son faaliyet',snapshot()['polling'])

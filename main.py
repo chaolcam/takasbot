@@ -214,6 +214,8 @@ async def main():
             parse_mode=ParseMode.HTML
         )
     )
+    from runtime_health import PollingHealthMiddleware
+    bot.session.middleware.register(PollingHealthMiddleware())
     dp = Dispatcher(storage=PostgresStorage(db_pool), events_isolation=SimpleEventIsolation())
     
     # db_pool nesnesini handler'lara aktarabilmek için dispatcher içine koyuyoruz

@@ -13,7 +13,7 @@ import logging
 
 from keyboards.inline import get_sub_categories_menu, get_download_type_menu, get_report_menu, get_main_menu
 from states import DownloadState
-from utils import get_profile_text
+from utils import get_home_text
 
 logger = logging.getLogger(__name__)
 
@@ -291,7 +291,7 @@ async def _execute_bulk_download(message_or_call, user_id: int, amount: int, cat
 
     bot_info = await bot.get_me()
     try:
-        profile = await get_profile_text(user_id, db, bot)
+        profile = await get_home_text(user_id, db)
         await bot.send_message(user_id, info_text + "\n\n" + profile, reply_markup=get_main_menu(user_id, bot_info.username), parse_mode="HTML")
     except Exception:
         pass

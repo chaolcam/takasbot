@@ -259,14 +259,13 @@ async def takedown_hide(call: CallbackQuery, db: Pool):
     if len(parts)!=3 or not parts[1].isdigit() or not parts[2].isdigit():
         return await call.answer('Geçersiz işlem.',show_alert=True)
     request_id, message_id = int(parts[1]),int(parts[2])
-    import re
+    from archive_reference import archive_message_id
     async with db.acquire() as conn:
         async with conn.transaction():
             request=await conn.fetchrow('SELECT details FROM takedown_requests WHERE id=$1 FOR UPDATE',request_id)
             media=await conn.fetchrow('SELECT uploader_id FROM media_hashes WHERE message_id=$1 FOR UPDATE',message_id)
-            chat=str(config.CONTENT_GROUP_ID)
-            match=re.search(r'https?://t\.me/c/(\d+)/(\d+)(?:/(\d+))?',request['details']) if request else None
-            if not media or not match or not chat.startswith('-100') or match.group(1)!=chat[4:] or int(match.group(3) or match.group(2))!=message_id:
+            referenced = archive_message_id(request['details'], config.CONTENT_GROUP_ID) if request else None
+            if not media or referenced != message_id:
                 return await call.answer('İçerik eşleşmesi doğrulanamadı.',show_alert=True)
             await conn.execute('UPDATE media_hashes SET is_available=FALSE WHERE message_id=$1',message_id)
             await conn.execute("""INSERT INTO report_cases(message_id,uploader_id,status,manual_hidden,last_action,decided_by,decided_at)

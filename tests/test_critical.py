@@ -66,7 +66,7 @@ class FixesTest(unittest.IsolatedAsyncioTestCase):
                               send_message=AsyncMock())
         state = SimpleNamespace(clear=AsyncMock())
         message = SimpleNamespace(answer=AsyncMock())
-        with patch.object(download, 'get_profile_text', AsyncMock(return_value='profile')):
+        with patch.object(download, 'get_home_text', AsyncMock(return_value='profile')):
             await download.execute_bulk_download(message, 42, 2, 'cat', 'photo', 'nsfw', Pool(conn), state, bot)
         self.assertEqual(conn.balance, 1)
         self.assertEqual(conn.seen, [1])

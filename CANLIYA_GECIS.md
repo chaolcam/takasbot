@@ -4,6 +4,7 @@ Bu dosya yerel test ve dağıtım hazırlığı içindir. Hazırlanması canlı 
 
 ## Güncel değişiklikler için kontrol
 
+- PostgreSQL 17'de önceki `public` yedeği ayrı, geçici bir veritabanına geri yüklenerek doğrulandı. Tam Supabase yedeği yerelde denendi ancak `supabase_vault` uzantısı eksik olduğu için bütün şemaların geri yüklenmesi doğrulanamadı; sağlayıcı uyumlu ortam gerekir.
 - Yeni yedek görevi için Render üzerinde uyumlu `pg_dump` ve `pg_restore` varlığı doğrulanmalıdır; eksikse otomatik yedek çalışmaz. Yedek dosyasının listelenmesi, ayrı bir veritabanına geri yükleme testinin yerine geçmez.
 - Beş şikâyetle otomatik durdurma kaldırılmıştır. Hassas şikâyette geçici durdurma devam eder. Önceki bölümlerdeki beş şikâyet testine ilişkin ifadeler tarihsel test bilgisi olarak değerlendirilmelidir.
 - Yedek Telegram havuz grubuna gönderilir ve o gruba erişenlerin indirebileceği veritabanı bilgilerini içerir. Telegram medya dosyaları PostgreSQL yedeğinin içinde değildir.

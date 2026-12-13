@@ -170,7 +170,7 @@ async def admin_vip_category_selected(call: CallbackQuery, state: FSMContext):
     await call.answer()
 
 @router.callback_query(F.data == "vip_upload_done")
-async def admin_vip_upload_done(call: CallbackQuery, state: FSMContext):
+async def admin_vip_upload_done(call: CallbackQuery, state: FSMContext, db: Pool):
     data = await state.get_data()
     category = data.get("vip_category", "")
     photos = data.get("uploaded_photos", 0)
@@ -196,7 +196,8 @@ async def admin_vip_upload_done(call: CallbackQuery, state: FSMContext):
         await call.message.answer(summary, parse_mode="HTML")
         
     bot_info = await call.bot.get_me()
-    await call.message.answer("Ana menüye dönüldü:", reply_markup=get_main_menu(call.from_user.id, bot_info.username))
+    from utils import get_home_text
+    await call.message.answer(await get_home_text(call.from_user.id, db), reply_markup=get_main_menu(call.from_user.id, bot_info.username), parse_mode='HTML')
     await call.answer()
 
 @router.message(VIPUploadState.waiting_for_media, F.photo | F.video | F.document)

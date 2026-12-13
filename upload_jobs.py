@@ -48,7 +48,7 @@ async def process_upload(bot, pool, job_key, payload):
             if not user or (uid != config.ADMIN_ID and user['is_banned']):
                 result = {'status': 'banned'}
             elif await conn.fetchval('SELECT 1 FROM blocked_media_hashes WHERE file_hash = $1', file_hash):
-                result = {'status': 'duplicate'}
+                result = {'status': 'blocked'}
             elif await conn.fetchval('SELECT 1 FROM media_hashes WHERE file_hash = $1', file_hash):
                 result = {'status': 'duplicate'}
             elif await conn.fetchval('SELECT 1 FROM pending_media WHERE file_hash = $1', file_hash):

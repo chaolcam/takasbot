@@ -56,7 +56,7 @@ class PostgresIntegration(unittest.IsolatedAsyncioTestCase):
 
     async def test_startup_and_shutdown_use_isolated_database(self):
         import main as app
-        fake_bot = SimpleNamespace(delete_webhook=AsyncMock(), session=SimpleNamespace(close=AsyncMock()),
+        fake_bot = SimpleNamespace(delete_webhook=AsyncMock(), session=SimpleNamespace(close=AsyncMock(),middleware=SimpleNamespace(register=lambda middleware: None)),
             get_star_transactions=AsyncMock(return_value=SimpleNamespace(transactions=[])))
         runner = SimpleNamespace(app={}, cleanup=AsyncMock())
         with patch.object(app.config, 'BOT_TOKEN', 'test-token'), patch.object(app.config, 'DB_URL', TEST_URL), \
@@ -310,7 +310,7 @@ class PostgresIntegration(unittest.IsolatedAsyncioTestCase):
         text = bot.edit_message_text.await_args.kwargs['text']
         self.assertIn('Sırada: <b>1</b>', text)
         self.assertIn('Eklenen: <b>1</b>', text)
-        self.assertIn('Tekrar / engellenmiş: <b>1</b>', text)
+        self.assertIn('Tekrar: <b>1</b>', text)
         async with self.pool.acquire() as conn:
             await conn.execute("INSERT INTO closed_upload_sessions (session_id) VALUES ('abc')")
         await refresh_progress(bot, self.pool, payload)
@@ -387,7 +387,7 @@ class PostgresIntegration(unittest.IsolatedAsyncioTestCase):
         bot = SimpleNamespace(copy_message=AsyncMock(), get_me=AsyncMock(return_value=SimpleNamespace(username='testbot')), send_message=AsyncMock())
         calls = [SimpleNamespace(answer=AsyncMock()), SimpleNamespace(answer=AsyncMock())]
         states = [SimpleNamespace(clear=AsyncMock()), SimpleNamespace(clear=AsyncMock())]
-        with patch.object(download, 'get_profile_text', AsyncMock(return_value='profile')):
+        with patch.object(download, 'get_home_text', AsyncMock(return_value='profile')):
             await asyncio.gather(*(download.execute_bulk_download(calls[i], 1, 1, 'test', 'photo', 'nsfw', self.pool, states[i], bot) for i in range(2)))
         self.assertEqual(bot.copy_message.await_count, 1)
         self.assertTrue(bot.copy_message.await_args.kwargs['protect_content'])
@@ -423,7 +423,7 @@ class PostgresIntegration(unittest.IsolatedAsyncioTestCase):
         bot = SimpleNamespace(copy_message=AsyncMock(side_effect=slow_copy), get_me=AsyncMock(return_value=SimpleNamespace(username='testbot')), send_message=AsyncMock())
         calls = [SimpleNamespace(answer=AsyncMock()) for _ in range(5)]
         states = [SimpleNamespace(clear=AsyncMock()) for _ in range(5)]
-        with patch.object(download, 'get_profile_text', AsyncMock(return_value='profile')):
+        with patch.object(download, 'get_home_text', AsyncMock(return_value='profile')):
             tasks = [asyncio.create_task(download.execute_bulk_download(calls[i], i+1, 1, 'test', 'photo', 'nsfw', self.pool, states[i], bot)) for i in range(5)]
             try:
                 await asyncio.wait_for(two_started.wait(), 3)
@@ -637,6 +637,24 @@ class PostgresIntegration(unittest.IsolatedAsyncioTestCase):
         bot.send_document.assert_awaited_once()
         async with self.pool.acquire() as conn:
             self.assertEqual(str(await conn.fetchval('SELECT last_success_date FROM backup_state WHERE singleton')),'2026-12-13')
+
+    async def test_daily_reward_uses_short_home_not_full_profile(self):
+        from handlers import menu
+        await self.add_user(999)
+        call=SimpleNamespace(from_user=SimpleNamespace(id=999),answer=AsyncMock(),
+            bot=SimpleNamespace(get_me=AsyncMock(return_value=SimpleNamespace(username='testbot'))),
+            message=SimpleNamespace(edit_text=AsyncMock(),answer=AsyncMock()))
+        with patch.object(menu,'get_home_text',AsyncMock(return_value='KISA ANA MENÜ')), patch.object(menu,'get_profile_text',AsyncMock(side_effect=AssertionError('old profile'))):
+            await menu.daily_claim_handler(call,self.pool)
+        self.assertIn('KISA ANA MENÜ',call.message.edit_text.await_args.args[0])
+
+    async def test_blocked_upload_reports_blocked_not_duplicate(self):
+        await self.add_user(1)
+        async with self.pool.acquire() as conn:
+            await conn.execute("INSERT INTO blocked_media_hashes(file_hash,reason) VALUES ('blocked-test','removed')")
+        payload={'file_id':'x','file_hash':'blocked-test','media_type':'photo','user_id':1,'category':'İfşa','main_category':'nsfw'}
+        result=await process_upload(SimpleNamespace(),self.pool,'blocked-job',payload)
+        self.assertEqual(result['status'],'blocked')
 
     async def test_fsm_state_survives_storage_reconstruction(self):
         key = StorageKey(bot_id=1, chat_id=2, user_id=3)

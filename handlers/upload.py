@@ -14,7 +14,7 @@ from upload_progress import schedule_progress, cancel_progress
 
 from keyboards.inline import get_sub_categories_menu, get_main_menu, get_admin_delete_menu
 from states import UploadState
-from utils import get_profile_text, make_progress_bar
+from utils import make_progress_bar
 
 logger = logging.getLogger(__name__)
 
@@ -276,6 +276,7 @@ async def finish_upload(call: CallbackQuery, state: FSMContext, db: Pool):
                 COUNT(*) FILTER (WHERE status = 'failed') AS failed,
                 COUNT(*) FILTER (WHERE result->>'status' = 'uploaded') AS uploaded,
                 COUNT(*) FILTER (WHERE result->>'status' = 'duplicate') AS duplicate,
+                COUNT(*) FILTER (WHERE result->>'status' = 'blocked') AS blocked,
                 COUNT(*) FILTER (WHERE result->>'status' = 'limit') AS limited,
                 COUNT(*) FILTER (WHERE result->>'status' = 'banned') AS banned,
                 COALESCE(SUM((result->>'photo')::int), 0) AS photos,
@@ -289,8 +290,8 @@ async def finish_upload(call: CallbackQuery, state: FSMContext, db: Pool):
         await conn.execute('INSERT INTO closed_upload_sessions (session_id) VALUES ($1) ON CONFLICT DO NOTHING', session)
     await cancel_progress(session)
     text = (f"✅ <b>Yükleme tamamlandı</b>\n\n"
-            f"📁 Alınan: <b>{row['uploaded'] + row['duplicate'] + row['limited'] + row['banned'] + row['failed']}</b>\n"
-            f"✅ Eklenen: <b>{row['uploaded']}</b>\n🔁 Tekrar/engellenmiş: <b>{row['duplicate']}</b>\n"
+            f"📁 Alınan: <b>{row['total']}</b>\n"
+            f"✅ Eklenen: <b>{row['uploaded']}</b>\n🔁 Tekrar: <b>{row['duplicate']}</b>\n⛔ Engellenmiş: <b>{row['blocked']}</b>\n"
             f"⛔ Limit/hesap: <b>{row['limited'] + row['banned']}</b>\n❌ İşlenemeyen: <b>{row['failed']}</b>\n\n"
             f"🎁 Kazanılan: {row['photos']} fotoğraf, {row['videos']} video jetonu.")
     await state.clear()

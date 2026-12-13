@@ -5,3 +5,4 @@ class AdminControl(StatesGroup):
     announce_confirm = State()
     report_search = State()
     role_input = State()
+    audit_search = State()
