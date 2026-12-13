@@ -42,7 +42,7 @@ async def backup_once(bot, pool, now=None):
         if not config.CONTENT_GROUP_ID: raise RuntimeError('Yedek grubu ayarlanmamış')
         with tempfile.TemporaryDirectory(prefix='takasbot-backup-') as directory:
             path = Path(directory) / f'takasbot-{day.isoformat()}.dump'
-            proc = await asyncio.create_subprocess_exec(binary,'--format=custom','--no-owner','--no-acl','--schema=public',f'--file={path}',
+            proc = await asyncio.create_subprocess_exec(binary,'--format=custom','--no-owner','--no-acl',f'--file={path}',
                 env=pg_environment(config.DB_URL),stdout=asyncio.subprocess.DEVNULL,stderr=asyncio.subprocess.PIPE)
             try:
                 _, stderr = await asyncio.wait_for(proc.communicate(),timeout=900)
