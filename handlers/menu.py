@@ -58,7 +58,8 @@ async def profile_or_rewards(call: CallbackQuery, db: Pool):
 async def profile_detail(call: CallbackQuery, db: Pool):
     from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
     if call.data == 'menu_profile_vip':
-        text = await get_profile_text(call.from_user.id, db, call.bot)
+        from utils import get_vip_text
+        text = await get_vip_text(call.from_user.id, db)
     elif call.data == 'menu_profile_points':
         async with db.acquire() as conn:
             r = await conn.fetchrow('SELECT points_balance,total_stars_spent FROM users WHERE user_id=$1', call.from_user.id)
@@ -71,6 +72,7 @@ async def profile_detail(call: CallbackQuery, db: Pool):
         lines = [f"• {escape(str(x['description'] or x['action_type']))} ({x['amount']})" for x in rows]
         text = '📋 <b>Son kayıtlı işlemlerin</b>\n\n' + ('\n'.join(lines) if lines else 'Kayıtlı işlem bulunamadı.') + '\n\n<i>Yalnızca mevcut kayıtlar gösterilir; bazı eski işlemler eksik olabilir.</i>'
     buttons = [[InlineKeyboardButton(text='🔙 Profilim',callback_data='menu_profile')]]
+    if call.data == 'menu_profile_vip': buttons.insert(0,[InlineKeyboardButton(text='👑 VIP İçeriklere Git',callback_data='menu_vip_download')])
     if call.data == 'menu_profile_points': buttons.insert(0,[InlineKeyboardButton(text='🎁 Puan Marketi',callback_data='store_points')])
     await call.message.edit_text(text,reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons),parse_mode='HTML')
     await call.answer()

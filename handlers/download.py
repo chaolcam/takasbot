@@ -207,6 +207,8 @@ async def _execute_bulk_download(message_or_call, user_id: int, amount: int, cat
             ''', category, dl_type, user_id, main_cat, affordable_amount)
 
             if not medias:
+                await conn.execute('''INSERT INTO category_stockouts(user_id,main_category,category,media_type)
+                    VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING''',user_id,main_cat,category,dl_type)
                 msg = f"Maalesef {category} kategorisinde şu an senin için uygun (daha önce görmediğin) yeni bir {type_tr.lower()} kalmadı!"
                 if isinstance(message_or_call, CallbackQuery):
                     await message_or_call.message.answer(msg)

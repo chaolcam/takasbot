@@ -295,14 +295,15 @@ async def finish_upload(call: CallbackQuery, state: FSMContext, db: Pool):
             f"⛔ Limit/hesap: <b>{row['limited'] + row['banned']}</b>\n❌ İşlenemeyen: <b>{row['failed']}</b>\n\n"
             f"🎁 Kazanılan: {row['photos']} fotoğraf, {row['videos']} video jetonu.")
     await state.clear()
+    from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton
+    result_menu=InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text='🔄 Yeni Yükleme',callback_data='menu_upload')],
+        [InlineKeyboardButton(text='🔙 Ana Menü',callback_data='menu_main')],
+    ])
     try:
-        await call.message.edit_text(text)
+        await call.message.edit_text(text,reply_markup=result_menu,parse_mode='HTML')
     except Exception:
-        await call.message.answer(text)
-    bot_info = await call.bot.get_me()
-    from utils import get_home_text
-    profile = await get_home_text(call.from_user.id, db)
-    await call.message.answer(profile, reply_markup=get_main_menu(call.from_user.id, bot_info.username), parse_mode='HTML')
+        await call.message.answer(text,reply_markup=result_menu,parse_mode='HTML')
     await call.answer()
 
 

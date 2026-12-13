@@ -73,6 +73,11 @@ async def init_db(pool):
 
         await conn.execute('ALTER TABLE media_hashes ADD COLUMN IF NOT EXISTS is_available BOOLEAN NOT NULL DEFAULT TRUE')
         await conn.execute('ALTER TABLE users ADD COLUMN IF NOT EXISTS is_support BOOLEAN NOT NULL DEFAULT FALSE')
+        await conn.execute('''CREATE TABLE IF NOT EXISTS category_stockouts (
+            user_id BIGINT NOT NULL, main_category TEXT NOT NULL, category TEXT NOT NULL,
+            media_type TEXT NOT NULL, day DATE NOT NULL DEFAULT CURRENT_DATE,
+            PRIMARY KEY(user_id,main_category,category,media_type,day)
+        )''')
         await conn.execute('''
             CREATE TABLE IF NOT EXISTS report_cases (
                 message_id BIGINT PRIMARY KEY,

@@ -65,8 +65,10 @@ async def backup_once(bot, pool, now=None):
                 topic = created.message_thread_id
                 async with pool.acquire() as conn:
                     await conn.execute('UPDATE backup_state SET topic_id=$2 WHERE singleton AND lease_token=$1',token,topic)
+            completed = datetime.now(ISTANBUL)
+            delayed = ' · Gecikmeli' if completed.date() > day or completed.hour > 0 else ''
             await bot.send_document(chat_id=config.CONTENT_GROUP_ID,message_thread_id=topic,
-                document=FSInputFile(path),caption=f'🗄 Tam veritabanı yedeği · {day:%d.%m.%Y} · Türkiye saati',protect_content=False)
+                document=FSInputFile(path),caption=f'🗄 Tam veritabanı yedeği · {day:%d.%m.%Y} · Gönderim {completed:%H:%M} TSİ{delayed}',protect_content=False)
         async with pool.acquire() as conn:
             await conn.execute('''UPDATE backup_state SET last_success_date=$2,last_success_at=NOW(),last_error=NULL,
                 lease_token=NULL,lease_until=NULL WHERE singleton AND lease_token=$1''',token,day)
@@ -110,7 +112,7 @@ async def check_toolchain(pool):
         restore = Path(binary).with_name('pg_restore.exe' if os.name == 'nt' else 'pg_restore')
         if not restore.is_file(): raise RuntimeError('pg_restore bulunamadı')
         if client_major < server_major: raise RuntimeError(f'pg_dump {client_major}, sunucu {server_major}: uyumsuz')
-        status = f'Uyumlu: pg_dump {client_major}, sunucu {server_major} · tüm şemalar · v2'
+        status = f'Uyumlu: pg_dump {client_major}, sunucu {server_major} · tüm şemalar · v3'
     except Exception as exc:
         status = f'HAZIR DEĞİL: {type(exc).__name__}: {exc}'[:300]
     async with pool.acquire() as conn:

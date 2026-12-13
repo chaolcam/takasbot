@@ -36,7 +36,7 @@ class PostgresIntegration(unittest.IsolatedAsyncioTestCase):
         self.pool = await asyncpg.create_pool(TEST_URL, min_size=1, max_size=5, statement_cache_size=0)
         await database.init_db(self.pool)
         async with self.pool.acquire() as conn:
-            await conn.execute('''TRUNCATE report_decisions, media_reports, report_cases, blocked_media_hashes,
+            await conn.execute('''TRUNCATE category_stockouts, report_decisions, media_reports, report_cases, blocked_media_hashes,
                 background_jobs, upload_receipts, fsm_storage, processed_payments, transaction_logs,
                 user_seen_media, media_hashes, vip_media_hashes, user_vip_category_pulls, takedown_requests,
                 closed_upload_sessions, points_orders, admin_audit, user_promo_codes, promo_codes, users CASCADE''')
@@ -647,6 +647,49 @@ class PostgresIntegration(unittest.IsolatedAsyncioTestCase):
         with patch.object(menu,'get_home_text',AsyncMock(return_value='KISA ANA MENÜ')), patch.object(menu,'get_profile_text',AsyncMock(side_effect=AssertionError('old profile'))):
             await menu.daily_claim_handler(call,self.pool)
         self.assertIn('KISA ANA MENÜ',call.message.edit_text.await_args.args[0])
+
+    async def test_owner_queue_and_audit_date_screens_run_on_postgres(self):
+        import admin_insights
+        await self.add_user(999)
+        async with self.pool.acquire() as conn:
+            await conn.execute("INSERT INTO background_jobs(job_key,kind,payload,status,last_error) VALUES ('test-notice','user_notice','{}','failed','bot was blocked by the user'),('test-delete','delete_archive','{\"message_id\":44}','failed','message cannot be deleted')")
+            await conn.execute("INSERT INTO admin_audit(admin_id,action,target) VALUES(999,'example','1')")
+            await conn.execute("INSERT INTO report_decisions(message_id,reason,approved,actor) VALUES(44,'spam',TRUE,999)")
+        call=SimpleNamespace(data='ins_queue',from_user=SimpleNamespace(id=999),message=SimpleNamespace(chat=SimpleNamespace(type='private'),edit_text=AsyncMock()),answer=AsyncMock())
+        state=SimpleNamespace(clear=AsyncMock())
+        with patch('config.ADMIN_ID',999):
+            await admin_insights.insights(call,self.pool,state)
+            text=call.message.edit_text.await_args.args[0]
+            self.assertIn('İncelenecek: 1',text);self.assertIn('Ulaşılamayan kullanıcı: 1',text)
+            call.data='insaudit_today';await admin_insights.audit_by_date(call,self.pool)
+            self.assertIn('example',call.message.edit_text.await_args.args[0])
+            call.data='ins_audit';await admin_insights.insights(call,self.pool,state)
+            self.assertIn('spam',call.message.edit_text.await_args.args[0])
+
+    async def test_queue_report_pagination_and_demand_screens(self):
+        import admin_insights
+        async with self.pool.acquire() as conn:
+            await conn.execute("INSERT INTO report_cases(message_id,status) SELECT generate_series(1,12),'open'")
+            await conn.execute("INSERT INTO background_jobs(job_key,kind,payload,status) SELECT 'page-'||generate_series(1,12),'upload','{}','failed'")
+            await conn.execute("INSERT INTO category_stockouts(user_id,main_category,category,media_type) VALUES(1,'nsfw','İfşa','photo')")
+        call=SimpleNamespace(data='insfilter_all_0',from_user=SimpleNamespace(id=999),message=SimpleNamespace(chat=SimpleNamespace(type='private'),edit_text=AsyncMock()),answer=AsyncMock())
+        with patch('config.ADMIN_ID',999):
+            await admin_insights.report_filter(call,self.pool)
+            keyboard=call.message.edit_text.await_args.kwargs['reply_markup']
+            self.assertTrue(any(b.callback_data=='insfilter_all_1' for row in keyboard.inline_keyboard for b in row))
+            call.data='insq_all_0';await admin_insights.queue_page(call,self.pool)
+            keyboard=call.message.edit_text.await_args.kwargs['reply_markup']
+            self.assertTrue(any(b.callback_data=='insq_all_1' for row in keyboard.inline_keyboard for b in row))
+            call.data='insdemand_7';await admin_insights.category_demand(call,self.pool)
+            self.assertIn('İçeriği tükenen: 1',call.message.edit_text.await_args.args[0])
+
+    async def test_vip_profile_shows_distinct_allowances(self):
+        from utils import get_vip_text
+        await self.add_user(1)
+        async with self.pool.acquire() as conn:
+            await conn.execute("UPDATE users SET vip_until=NOW()+INTERVAL '2 days',vip_started_at=NOW()-INTERVAL '1 hour' WHERE user_id=1")
+        text=await get_vip_text(1,self.pool)
+        self.assertIn('VIP arşivi:',text);self.assertIn('Normal arşiv ücretsiz:',text);self.assertIn('Sonraki hak yenileme:',text)
 
     async def test_blocked_upload_reports_blocked_not_duplicate(self):
         await self.add_user(1)

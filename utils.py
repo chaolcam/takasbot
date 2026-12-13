@@ -13,6 +13,25 @@ async def get_home_text(user_id: int, db: Pool) -> str:
             f"🎬 Video: <b>{user['nsfw_video_tokens'] or 0}</b>\n"
             f"👑 VIP: <b>{vip}</b> · 💎 Puan: <b>{user['points_balance'] or 0}</b>\n\n👇 Ne yapmak istersin?")
 
+async def get_vip_text(user_id: int, db: Pool) -> str:
+    from datetime import datetime, timedelta
+    from handlers.vip import vip_remaining
+    from economy import get_setting
+    now=datetime.now()
+    async with db.acquire() as conn:
+        user=await conn.fetchrow('SELECT vip_until,vip_started_at,last_free_pull_day,last_free_pull_date,free_pulls_today,vip_daily_bonus FROM users WHERE user_id=$1',user_id)
+        if not user:return 'Lütfen önce /start komutunu kullanarak kayıt olun.'
+        if not user['vip_until'] or user['vip_until']<=now:return '👑 <b>VIP Durumun</b>\n\nÜyeliğin aktif değil.'
+        started=user['vip_started_at'] or now
+        remaining,_=await vip_remaining(conn,user_id,started,now)
+        limit=max(0,await get_setting(conn,'vip_daily_limit')+(user['vip_daily_bonus'] or 0))
+    day=max(0,int((now-started).total_seconds()//86400))
+    used=(user['free_pulls_today'] or 0) if user['last_free_pull_day']==day and user['last_free_pull_date'] and user['last_free_pull_date']>=started.date() else 0
+    reset=started+timedelta(days=day+1)
+    return (f"👑 <b>VIP Durumun</b>\n\n✅ Aktif · Bitiş: <b>{user['vip_until']:%d.%m.%Y %H:%M}</b>\n"
+            f"👑 VIP arşivi: <b>{remaining}/{limit}</b>\n📥 Normal arşiv ücretsiz: <b>{max(0,10-used)}/10</b>\n"
+            f"🔄 Sonraki hak yenileme: <b>{reset:%d.%m.%Y %H:%M}</b> (TSİ)")
+
 async def get_profile_text(user_id: int, db: Pool, bot: Bot) -> str:
     async with db.acquire() as conn:
         user = await conn.fetchrow('SELECT nsfw_photo_tokens, nsfw_video_tokens, warnings, trust_score, vip_until, vip_pulls_today, last_vip_pull_date, referral_count, uploads_today, last_upload_date, free_pulls_today, last_free_pull_date, vip_started_at, last_vip_pull_day, last_free_pull_day, daily_streak, extra_wheel_spins, points_balance, upload_limit_override, vip_daily_bonus FROM users WHERE user_id = $1', user_id)

@@ -176,11 +176,19 @@ async def handle_readiness(request):
         return web.Response(text="Database unavailable", status=503)
     return web.Response(text="Database ready; polling status not verified", status=200)
 
+async def handle_monitor(request):
+    from runtime_health import operational
+    if not operational():
+        return web.Response(text='Service unavailable',status=503)
+    ready=await handle_readiness(request)
+    return web.Response(text='Service ready' if ready.status==200 else 'Service unavailable',status=ready.status)
+
 async def start_web_server():
     app = web.Application()
     app.router.add_get("/", handle_health_check)
     app.router.add_get("/health", handle_health_check)
     app.router.add_get("/ready", handle_readiness)
+    app.router.add_get("/monitor", handle_monitor)
     port = int(os.getenv("PORT", 8080))
     runner = web.AppRunner(app)
     await runner.setup()
