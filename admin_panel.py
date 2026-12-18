@@ -245,7 +245,7 @@ async def confirm_announcement(call: CallbackQuery, state: FSMContext, db: Pool)
         async with conn.transaction():
             result = await conn.execute('''INSERT INTO background_jobs (job_key,kind,payload)
                 SELECT 'broadcast:' || $1 || ':' || user_id::text, 'broadcast',
-                jsonb_build_object('user_id',user_id,'text',$2,'broadcast_id',$1)
+                jsonb_build_object('user_id',user_id,'text',$2::text,'broadcast_id',$1::text)
                 FROM users WHERE is_active=TRUE AND is_banned=FALSE ON CONFLICT DO NOTHING''', broadcast_id, escape(text))
             await conn.execute('INSERT INTO admin_audit (admin_id,action,target,details) VALUES ($1,$2,$3,$4)',call.from_user.id,'broadcast',broadcast_id,f'{result} users')
     await state.clear()

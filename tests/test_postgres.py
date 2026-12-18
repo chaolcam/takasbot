@@ -49,6 +49,74 @@ class PostgresIntegration(unittest.IsolatedAsyncioTestCase):
         async with self.pool.acquire() as conn:
             await conn.execute('INSERT INTO users (user_id, nsfw_photo_tokens) VALUES ($1, $2)', uid, tokens)
 
+    async def prepare_broadcast_recipients(self):
+        for uid in (1, 2, 3, 4):
+            await self.add_user(uid)
+        async with self.pool.acquire() as conn:
+            await conn.execute('UPDATE users SET is_active=FALSE WHERE user_id=3')
+            await conn.execute('UPDATE users SET is_banned=TRUE WHERE user_id=4')
+
+    async def assert_broadcast_delivered(self, expected_text):
+        async with self.pool.acquire() as conn:
+            jobs = await conn.fetch("SELECT kind,status,payload FROM background_jobs ORDER BY id")
+        self.assertEqual(len(jobs), 2)
+        payloads = [json.loads(job['payload']) for job in jobs]
+        self.assertEqual({p['user_id'] for p in payloads}, {1, 2})
+        self.assertEqual(len({p['broadcast_id'] for p in payloads}), 1)
+        self.assertTrue(all(job['kind'] == 'broadcast' and job['status'] == 'pending' for job in jobs))
+        self.assertTrue(all(p['text'] == expected_text for p in payloads))
+        bot = SimpleNamespace(send_message=AsyncMock())
+        worker = asyncio.create_task(run_worker(bot, self.pool))
+        try:
+            async with asyncio.timeout(8):
+                while True:
+                    async with self.pool.acquire() as conn:
+                        done = await conn.fetchval("SELECT COUNT(*) FROM background_jobs WHERE status='done'")
+                    if done == 2:
+                        break
+                    await asyncio.sleep(0.05)
+        finally:
+            worker.cancel()
+            await asyncio.gather(worker, return_exceptions=True)
+        self.assertEqual(bot.send_message.await_count, 2)
+        self.assertEqual({call.args[0] for call in bot.send_message.await_args_list}, {1, 2})
+        for call in bot.send_message.await_args_list:
+            self.assertEqual(call.args[1], expected_text)
+            self.assertEqual(call.kwargs['parse_mode'], 'HTML')
+
+    async def test_panel_announcement_reaches_queue_and_worker(self):
+        from admin_panel import receive_admin_input, confirm_announcement
+        await self.prepare_broadcast_recipients()
+        data = {'admin_action': 'announce'}
+        async def update_data(**values):
+            data.update(values)
+        state = SimpleNamespace(get_data=AsyncMock(side_effect=lambda: dict(data)),
+            update_data=update_data, set_state=AsyncMock(), clear=AsyncMock())
+        message = SimpleNamespace(from_user=SimpleNamespace(id=999),
+            text='Yeni duyuru\nTürkçe & <örnek>', answer=AsyncMock())
+        call = SimpleNamespace(from_user=SimpleNamespace(id=999), answer=AsyncMock(),
+            message=SimpleNamespace(chat=SimpleNamespace(type='private'), edit_text=AsyncMock()))
+        with patch('config.ADMIN_ID', 999):
+            await receive_admin_input(message, state, self.pool)
+            async with self.pool.acquire() as conn:
+                self.assertEqual(await conn.fetchval('SELECT COUNT(*) FROM background_jobs'), 0)
+            await confirm_announcement(call, state, self.pool)
+        state.clear.assert_awaited_once()
+        self.assertIn('2 kullanıcı', call.message.edit_text.await_args.args[0])
+        async with self.pool.acquire() as conn:
+            self.assertEqual(await conn.fetchval("SELECT COUNT(*) FROM admin_audit WHERE action='broadcast'"), 1)
+        await self.assert_broadcast_delivered('Yeni duyuru\nTürkçe &amp; &lt;örnek&gt;')
+
+    async def test_command_announcement_reaches_queue_and_worker(self):
+        await self.prepare_broadcast_recipients()
+        text = '<b>Yeni duyuru</b>\nTürkçe &amp; açıklama'
+        message = SimpleNamespace(from_user=SimpleNamespace(id=999),
+            html_text='/duyuru ' + text, answer=AsyncMock())
+        with patch('config.ADMIN_ID', 999):
+            await admin.cmd_duyuru(message, self.pool)
+        self.assertIn('2 kullanıcı', message.answer.await_args.args[0])
+        await self.assert_broadcast_delivered(text)
+
     async def test_migration_is_repeatable(self):
         await database.init_db(self.pool)
         async with self.pool.acquire() as conn:

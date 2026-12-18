@@ -4,6 +4,7 @@ Bu dosya yerel test ve dağıtım hazırlığı içindir. Hazırlanması canlı 
 
 ## Güncel değişiklikler için kontrol
 
+- Duyuru için hem panelin önizleme/onay yolu hem `/duyuru` komutu PostgreSQL entegrasyon testinde gerçek kuyruğa kayıt ve sahte Telegram gönderimiyle doğrulanır. JSON oluşturulurken duyuru metni açıkça `text` türündedir; aksi durumda PostgreSQL `$2` parametresinin türünü belirleyemeyip iki yoldan da gönderimi engeller. Testler gerçek kullanıcılara duyuru göndermez.
 - PostgreSQL 17'de tam yedek arşivinden `public` uygulama şeması ayrı, geçici bir veritabanına geri yüklenerek doğrulandı. Tam Supabase yedeğinin bütün şemaları yerelde denendi ancak `supabase_vault` uzantısı eksik olduğu için doğrulanamadı; sağlayıcı uyumlu ortam gerekir.
 - Yeni yedek görevi için Render üzerinde uyumlu `pg_dump` ve `pg_restore` varlığı doğrulanmalıdır; eksikse otomatik yedek çalışmaz. Yedek dosyasının listelenmesi, ayrı bir veritabanına geri yükleme testinin yerine geçmez.
 - Beş şikâyetle otomatik durdurma kaldırılmıştır. Hassas şikâyette geçici durdurma devam eder. Önceki bölümlerdeki beş şikâyet testine ilişkin ifadeler tarihsel test bilgisi olarak değerlendirilmelidir.

@@ -646,7 +646,7 @@ async def cmd_duyuru(message: Message, db: Pool):
         result = await conn.execute('''
             INSERT INTO background_jobs (job_key, kind, payload)
             SELECT 'broadcast:' || $1 || ':' || user_id::text, 'broadcast',
-                   jsonb_build_object('user_id', user_id, 'text', $2, 'broadcast_id', $1)
+                   jsonb_build_object('user_id', user_id, 'text', $2::text, 'broadcast_id', $1::text)
             FROM users WHERE is_active = TRUE AND is_banned = FALSE
             ON CONFLICT (job_key) DO NOTHING
         ''', broadcast_id, announcement_text)
